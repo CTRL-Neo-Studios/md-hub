@@ -29,7 +29,8 @@ Generic: a room is a Yjs document attached to a node. The drive does not know wh
 
 - **Dependencies:** `@type32/codemirror-rich-obsidian-editor` (Nuxt module), `yjs` 13, `y-codemirror.next`, `@hocuspocus/provider`.
 - **Page** `/w/<workspace>/n/<nodeId>`: the editor bound with `yCollab(ytext, awareness, { undoManager })`, as in the editor's own
-  collab playground, with `ytext = doc.getText('content')`.
+  collab playground, with `ytext = doc.getText('content')`. Phase 8 swaps in the suggestion binding from `plans/00-spike/`;
+  the stock binding is enough until then, and the `suggestions` map stays empty.
 - **Presence:** name and colour in awareness; avatars of who is in the note.
 - **Read-only:** viewers and commenters get a non-editable editor. The server enforces it regardless.
 - **Export:** on `drive:room:stored`, write the note's text to `ws/<workspaceId>/n/<nodeId>` as `text/markdown` and update `node.size`.

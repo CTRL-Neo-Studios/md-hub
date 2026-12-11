@@ -1,6 +1,6 @@
 # Phase 0: Suggestions spike
 
-**Depends on:** nothing. Can run alongside phases 1 and 2. Must finish before phase 3.
+**Status:** done 2026-12-11. Chosen: **candidate A'** (ID-range marks in a side map, Yjs 13). See "Result" at the end.
 
 ## Goal
 
@@ -59,3 +59,28 @@ in the README, so it goes back to the owner first.
 ## Not in this phase
 
 Any server, persistence, permissions or UI polish.
+
+## Result
+
+Run headless (vitest with happy-dom, real `EditorView`s and `Y.Doc`s) and in the editor's playground in a browser,
+in a throwaway clone of the editor repo. The reference code is kept in [00-spike/](00-spike/).
+
+| Question | Candidate A (attributes) | Candidate A' (ID ranges) |
+|---|---|---|
+| 1. Binding | Stock 0.3.6 shows attributed text, but its plain inserts **inherit** the mark on their left: an editor typing after a suggestion extends it | Stock binding works unchanged for editors; suggesters need the sync-plugin fork |
+| 2. Suggesting mode | Works with the fork and a transaction filter | Same |
+| 3. Rendering | Works | Works |
+| 4. Clean text, accept, reject | Works | Works |
+| 6. Concurrency | **Fails**: accepting while the author types leaks the mark onto the next accepted character (both client-id orders tried) | Passes, both orders |
+| 6. Undo | `Y.UndoManager` works | `Y.UndoManager` over both types works |
+| 7. Server check | Needs a copy of the document: 35 ms per update on 200 KB, and **rejects valid updates** after the race above | Reads the decoded update against the live document: 4 ms, no false rejects |
+| 5. Live preview | Same for both; five problems, listed with their verdicts in phase 8 under "Rendering fixes" | |
+
+Why A fails: Yjs 13 stores attributes as format items around a run, and an insert with an attribute equal to its neighbour's writes no
+format item at all, so a character's mark depends on where concurrent format items land. A' never asks where a character is,
+only which Yjs item it is.
+
+A' is in effect a small version of Yjs 14's attributions on Yjs 13, so candidate B was not needed. Moving to Yjs 14 later would replace
+the map with native attributions; the rest of the design stays.
+
+Cost of A': one map entry per write (per keystroke while suggesting). Entries are deleted on review; the deleted entries leave small tombstones.

@@ -30,7 +30,8 @@ The drive stores versions as opaque bytes handed over by the app.
 
 - Needs `editor`.
 - Applied on the server through `hocuspocus.openDirectConnection(roomName)` as one change: `simpleDiffString(current, target)` from `lib0`
-  gives the changed middle, and only that span is replaced.
+  gives the changed middle, and only that span is replaced. Once phase 8 exists, `current` is the clean text and pending suggestions
+  are rejected in the same change (phase 8, "Clean text everywhere").
 - People in the note see it as a normal edit. Cursors and comment anchors outside the changed span stay where they are.
 
 ### UI

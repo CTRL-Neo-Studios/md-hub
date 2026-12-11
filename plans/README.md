@@ -19,7 +19,7 @@ Phases run in order unless "Depends on" says otherwise.
 | 8 | [08-suggestions.md](08-suggestions.md) | Inline suggesting mode, accept and reject |
 | 9 | [09-api-agents.md](09-api-agents.md) | API tokens and programmatic editing for LLMs |
 
-Phase 0 has no dependencies and can run alongside phases 1 and 2. Its result must be in before phase 3 starts.
+Phase 0 is done (2026-12-11): see "Document model" below and [00-suggestions-spike.md](00-suggestions-spike.md).
 
 ## Decisions (settled with the owner)
 
@@ -70,6 +70,40 @@ Every phase must keep these true. Each has a test where one is possible.
 7. Everything that leaves a note (export, version, published page, API read) is the clean text: no pending suggestions.
 8. One app instance. Rooms live in process memory.
 
+## Document model
+
+Decided by phase 0. Reference code: [00-spike/](00-spike/) (throwaway, not built by the app).
+
+- **Text:** `doc.getText('content')` holds the Markdown: accepted text plus pending insertions. Nothing is written with Yjs
+  formatting attributes.
+- **Suggestion marks:** `doc.getMap('suggestions')`, one immutable entry per write, keyed by a random nonce:
+  `{ id, by, kind: 'ins' | 'del', at, ranges: [client, clock, len][] }`. `ranges` are the Yjs item IDs of the characters
+  the write inserted (`ins`) or marked for deletion (`del`). `by` is the subject id; `id` groups writes into one suggestion.
+  Entries are only created and deleted, never changed.
+- **Why IDs, not attributes:** a mark follows its characters' identity, so concurrent edits cannot move it. Yjs 13 text attributes
+  were tried first and fail: when an editor accepts a suggestion while its author keeps typing, the mark leaks onto the
+  following accepted text, or the new characters lose theirs, and the server then rejects the author's valid update.
+- **Clean text:** visible text minus `ins` characters, keeping `del` characters. One function, `cleanText`, used by every exit (invariant 7).
+- **Review:** accept or reject deletes the right characters and the entries of that suggestion in one transaction. Entries written
+  concurrently by the author have new nonces, so they survive and stay pending.
+- **Binding:** a fork of `y-codemirror.next` 0.3.6's sync plugin (about 60 lines) plus a CodeMirror transaction filter. The fork
+  writes the map entry in the same Yjs transaction as the text. Remote selections and `Y.UndoManager` from `y-codemirror.next`
+  are reused. Undo is `Y.UndoManager` over both types.
+- **Server check:** a suggester's update is decoded with `Y.decodeUpdate` and read against the live document, without a copy.
+  It may only add text from the sender's own Yjs client ids, each character covered by a new `ins` entry of the sender;
+  add `del` entries over visible accepted text; delete the sender's own pending text; and remove the sender's own entries.
+  The server must record which Yjs client ids each connection uses and refuse an id already used by another connection.
+- **Where the code lives:** `layers/md` (`shared/suggestions.ts` for the model and the check, used by client and server).
+  The editor package gets only the rendering fixes listed in phase 8.
+
+Measured on a 200 KB note with 20,000 edits of history and 50 pending suggestions (headless, Apple Silicon):
+
+| Operation | ms |
+|---|---|
+| Server check of one suggester update | 4 |
+| Full rebuild of marks (`spans`) | 3 |
+| Attribute variant's check (copying the document) | 35 |
+
 ## Names used across phases
 
 | Thing | Name |
@@ -79,7 +113,7 @@ Every phase must keep these true. Each has a test where one is possible.
 | Caller | `Subject`: `user`, `guest` (phase 4) or `token` (phase 9) |
 | Access check | `resolveSubject(event)`, `resolveRole(subject, node)`, `requireNodeRole(event, nodeId, minRole)` |
 | Room name | `<workspaceId>/<nodeId>` |
-| Yjs text | `doc.getText('content')` |
+| Yjs types in a note's room | `doc.getText('content')`, `doc.getMap('suggestions')` |
 | Current content in S3 | `ws/<workspaceId>/n/<nodeId>` |
 | Version in S3 | `ws/<workspaceId>/n/<nodeId>/v/<versionId>` |
 | Routes | `/w/<workspace>/…` browser, `/w/<workspace>/n/<nodeId>` editor, `/s/<token>` share link, `/p/<workspace>/<slug>` published |
