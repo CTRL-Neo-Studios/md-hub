@@ -1,5 +1,6 @@
-import type {User, UserInsert} from "#shared/types/db";
-import {satisfies} from "#shared/utils/roles";
+import { defineAbility } from "nuxt-authorization/utils";
+import type {User} from "#shared/types/db";
+import {hasMinRole, outranks, satisfies} from "../utils/roles";
 
 export function userAbilities() {
 	return {
@@ -28,17 +29,17 @@ export function userAbilities() {
 
 		demoteUser: defineAbility((user: User, targetUser?: User) => {
 			if (!targetUser) return false;
-			return satisfies(user, { minRole: 'moderator' }) && satisfies(targetUser, { minRole: 'moderator' })
+			return satisfies(user, { minRole: 'moderator' }) && hasMinRole(targetUser, 'moderator') && outranks(user, targetUser)
 		}),
 
 		banUser: defineAbility((user: User, targetUser?: User) => {
 			if (!targetUser) return false;
-			return satisfies(user, { minRole: 'moderator' })
+			return satisfies(user, { minRole: 'moderator' }) && outranks(user, targetUser)
 		}),
 
 		unbanUser: defineAbility((user: User, targetUser?: User) => {
 			if (!targetUser) return false;
-			return satisfies(user, { minRole: 'moderator' })
+			return satisfies(user, { minRole: 'moderator' }) && outranks(user, targetUser)
 		})
 	}
 }

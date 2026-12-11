@@ -1,5 +1,5 @@
 <script setup lang="ts">
-useHead({ title: "Sign In/Sign Up" });
+useHead({ title: "Home" });
 
 definePageMeta({
 	middleware: ["signin-if-session-invalid"],
@@ -7,6 +7,7 @@ definePageMeta({
 </script>
 
 <template>
+	<UMain />
 </template>
 
 <style scoped>

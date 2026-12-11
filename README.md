@@ -1,64 +1,64 @@
-# Nuxt Starter Template
+# md-hub
 
-[![Nuxt UI](https://img.shields.io/badge/Made%20with-Nuxt%20UI-00DC82?logo=nuxt&labelColor=020420)](https://ui.nuxt.com)
+Google Docs for Markdown, self-hosted: workspaces and folders with sharing, and a collaborative Markdown editor on top
+(live editing, comments, suggestions, version history, publishing).
 
-Use this template to get started with [Nuxt UI](https://ui.nuxt.com) quickly.
+Work in progress. The design and the phases are in [plans/](plans/README.md). Today the app has sign-in through any
+OpenID Connect provider and user management.
 
-- [Live demo](https://starter-template.nuxt.dev/)
-- [Documentation](https://ui.nuxt.com/docs/getting-started/installation/nuxt)
+Built with Nuxt 4, Nuxt UI, NuxtHub (Drizzle on Postgres) and S3-compatible storage.
 
-<a href="https://starter-template.nuxt.dev/" target="_blank">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://ui.nuxt.com/assets/templates/nuxt/starter-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="https://ui.nuxt.com/assets/templates/nuxt/starter-light.png">
-    <img alt="Nuxt Starter Template" src="https://ui.nuxt.com/assets/templates/nuxt/starter-light.png" width="830" height="466">
-  </picture>
-</a>
+## Development
 
-> The starter template for Vue is on https://github.com/nuxt-ui-templates/starter-vue.
-
-## Quick Start
-
-```bash [Terminal]
-npm create nuxt@latest -- -t ui
-```
-
-## Deploy your own
-
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-name=starter&repository-url=https%3A%2F%2Fgithub.com%2Fnuxt-ui-templates%2Fstarter&demo-image=https%3A%2F%2Fui.nuxt.com%2Fassets%2Ftemplates%2Fnuxt%2Fstarter-dark.png&demo-url=https%3A%2F%2Fstarter-template.nuxt.dev%2F&demo-title=Nuxt%20Starter%20Template&demo-description=A%20minimal%20template%20to%20get%20started%20with%20Nuxt%20UI.)
-
-## Setup
-
-Make sure to install the dependencies:
+Requires [Bun](https://bun.sh) and Node 22 or later.
 
 ```bash
-pnpm install
+cp .env.example .env     # fill in NUXT_APP_SECRET and the NUXT_OAUTH_OIDC_* values
+bun install
+bunx nuxt db migrate     # creates the tables (embedded PGlite in .data/db when DATABASE_URL is unset)
+bun run dev              # http://localhost:3000
 ```
 
-## Development Server
+| Script | Does |
+|---|---|
+| `bun run lint` | ESLint |
+| `bun run typecheck` | `nuxt typecheck` |
+| `bun run test` | `bun test` (tests next to the code, `*.test.ts`) |
+| `bun run build` | Production build in `.output/` |
 
-Start the development server on `http://localhost:3000`:
+## Configuration
+
+All settings are environment variables; `.env.example` lists them.
+
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | Postgres connection string. Required in production. |
+| `NUXT_APP_SECRET` | Seals the session cookie. At least 32 characters. |
+| `NUXT_OAUTH_OIDC_CLIENT_ID`, `NUXT_OAUTH_OIDC_CLIENT_SECRET`, `NUXT_OAUTH_OIDC_OPENID_CONFIG` | Your OpenID Connect provider. Register `https://<host>/api/v1/auth/oidc` as its redirect URL. |
+| `NUXT_PUBLIC_OIDC_PROVIDER_NAME` | Name on the sign-in button. |
+| `NUXT_S3_ACCESS_KEY_ID`, `NUXT_S3_SECRET_ACCESS_KEY`, `NUXT_S3_BUCKET`, `NUXT_S3_REGION`, `NUXT_S3_ENDPOINT` | File storage. Without a bucket, files are stored on local disk in `.data/blob`. |
+| `NUXT_PUBLIC_SITE_NAME`, `NUXT_PUBLIC_SITE_URL` | Shown in the page title and links. |
+
+The provider must return an `email` claim. A login whose email matches an existing account only takes that account
+over when the provider marks the email as verified.
+
+## Self-hosting
+
+md-hub runs as **one long-lived server process**: realtime editing keeps documents in memory. Serverless platforms and
+several replicas behind a load balancer are not supported.
+
+With Docker:
 
 ```bash
-pnpm dev
+cp .env.example .env     # fill it in, including POSTGRES_PASSWORD
+docker compose up -d     # app on port 3000, Postgres in a volume
 ```
 
-## Production
+Without Docker: `bun run build`, then `node .output/server/index.mjs` with the variables above set.
 
-Build the application for production:
+On start the server applies any pending database migrations before it accepts requests, and exits if they fail.
+Nothing secret is written into the build output; every setting is read when the server starts.
 
-```bash
-pnpm build
-```
+## Licence
 
-Locally preview production build:
-
-```bash
-pnpm preview
-```
-
-Check out the [deployment documentation](https://nuxt.com/docs/getting-started/deployment) for more information.
-
-## Renovate integration
-
-Install [Renovate GitHub app](https://github.com/apps/renovate/installations/select_target) on your repository and you are good to go.
+MIT

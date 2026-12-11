@@ -28,7 +28,6 @@ export function useServerAuth() {
 	 * Does NOT throw — callers that need a guaranteed user should use `requireUser`.
 	 */
 	async function getUser(event: RequestEvent): Promise<User | undefined> {
-		const session = await getRawSession(event);
 		return await getDbUserFromSession(event);
 	}
 

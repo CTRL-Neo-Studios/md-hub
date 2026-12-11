@@ -1,0 +1,57 @@
+import { sendRedirect } from "nuxt/server";
+import { db, schema } from "@nuxthub/db";
+import { eq } from 'drizzle-orm'
+
+// Client id, secret and discovery URL come from `runtimeConfig.oauth.oidc` (env `NUXT_OAUTH_OIDC_*`).
+export default defineOAuthOidcEventHandler({
+	config: {
+		scope: ["openid", "profile", "email"],
+	},
+
+	async onSuccess(event, { user: claims }) {
+		const refuse = (reason: string) => sendRedirect(event, `/signin?error=${encodeURIComponent(reason)}`);
+
+		if (!claims.sub) return refuse("The sign-in provider did not return a user id.");
+		if (!claims.email) return refuse("The sign-in provider did not share an email address. Allow the email scope and try again.");
+
+		let user = await db.query.user.findFirst({ where: eq(schema.user.id, claims.sub) });
+
+		if (!user) {
+			const byEmail = await db.query.user.findFirst({ where: eq(schema.user.email, claims.email) });
+			if (byEmail) {
+				// Linking by email hands the account to whoever holds the address, so only a verified address may claim it.
+				if (claims.email_verified !== true) {
+					return refuse("An account with this email already exists. Verify your email address with your sign-in provider, then try again.");
+				}
+				[user] = await db.update(schema.user).set({ id: claims.sub }).where(eq(schema.user.id, byEmail.id)).returning();
+			} else {
+				[user] = await db.insert(schema.user).values({
+					id: claims.sub,
+					username: claims.preferred_username ?? claims.name ?? claims.email,
+					email: claims.email,
+					emailVerified: claims.email_verified === true,
+					avatarUrl: claims.picture ?? null,
+				}).returning();
+			}
+		}
+
+		if (!user) return refuse("Could not create your account.");
+		if (user.banned) return refuse("This account has been banned.");
+
+		// Minimal session payload; the database stays the source of truth for role and ban status.
+		await setUserSession(event, {
+			user: {
+				id: user.id,
+				role: user.role,
+				emailVerified: user.emailVerified,
+			},
+		});
+
+		return sendRedirect(event, "/");
+	},
+
+	onError(event, error) {
+		console.error("[OIDC] error:", error);
+		return sendRedirect(event, `/signin?error=${encodeURIComponent(error.message ?? "login_failed")}`);
+	},
+});

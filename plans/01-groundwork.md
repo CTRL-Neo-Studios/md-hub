@@ -2,6 +2,8 @@
 
 **Depends on:** nothing.
 
+**Status:** done 2026-12-11, except the two exit criteria that need Docker and an S3 store (see "Result").
+
 ## Goal
 
 A template that signs in correctly, runs in Docker against Postgres and S3, has a place for the two layers, and can run tests.
@@ -58,3 +60,33 @@ Workspaces, nodes, the editor. Built-in password login.
 
 - How NuxtHub 0.10 can apply migrations when the server starts in a self-hosted container.
 - That the S3 driver works against the chosen S3-compatible store with a custom endpoint and path-style addressing.
+
+## Result
+
+What changed from the plan above:
+
+- **There was no sign-in loop.** `signin.vue` already used `home-if-session-valid`; the empty page was `index.vue`, titled "Sign In/Sign Up".
+  Fixed instead: the button points at the generic handler, errors from the login are shown on the page, and `/` is no longer
+  prerendered (a prerendered redirect would send signed-in users to `/signin` on every reload).
+- **Demote had the same hole as ban:** a moderator could demote an admin. `banUser`, `unbanUser` and `demoteUser` now use
+  `outranks()` in `shared/utils/roles.ts`.
+- **NuxtHub resolves storage and database at build time.** Its `hub:blob` writes the S3 keys into `.output`, and `hub:db` picks
+  PGlite for a build without `DATABASE_URL` and writes the URL into `.output` for a build with one. So:
+  - files go through `useBlob()` in `layers/drive/server/utils/blob.ts`, built from `runtimeConfig.s3` (env `NUXT_S3_*`, not `S3_*`)
+    when the server starts; local disk (`.data/blob`) when no bucket is set. `hub.blob` is off.
+  - an inline module in `nuxt.config.ts` forces `postgres-js` with a runtime `DATABASE_URL` for builds only. Dev, `nuxt prepare`
+    and `nuxt db …` keep NuxtHub's choice. `$production` could not be used: `nuxt prepare` loads it too.
+- **Migrations at start-up:** `server/plugins/migrations.ts` runs NuxtHub's `applyDatabaseMigrations` on the migrations the build copies
+  to `.output/server/db/migrations`. Nitro holds requests until it finishes; a failure stops the server.
+- **Session secret:** nuxt-auth-utils 0.6.4 reads `NUXT_APP_SECRET`, not `NUXT_SESSION_PASSWORD`.
+- **Compose has no S3 service.** The owner has S3, and an untested bundled store would be worse than none. Compose runs the app and
+  Postgres; files go to a volume unless `NUXT_S3_*` is set.
+- **Typecheck was failing before this phase** (auto-imports missing in the `shared/` context, and a Nitro 3 typing error in the
+  authorization resolver, now a server middleware). `shared/` code imports `createRoleChecker` from `#nuxt-cs-utils` and
+  `defineAbility` from `nuxt-authorization/utils`; `test/setup.ts` maps the `#nuxt-cs-utils` alias for `bun test`.
+
+Verified: lint, typecheck and `bun test` pass. A production build run with a `DATABASE_URL` set contains no trace of it. The built server
+started against an empty local Postgres, applied the migration, and a mock OIDC provider drove six logins: new user; no email
+(refused); existing email, unverified (refused); existing email, verified (account linked); banned (refused); second user.
+
+Not verified: `docker compose up` (no Docker on the build machine), and `useBlob()` against a real S3 store.

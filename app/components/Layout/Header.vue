@@ -52,27 +52,7 @@ const userDropdownMenuItems: DropdownMenuItem[][] = [
 			<UtilityAuthState v-slot="{ loggedIn, user }">
 				<UButton v-if="!loggedIn" label="Sign In" to="/signin" />
 				<template v-else>
-					<UDropdownMenu
-						:items="[
-							[
-								{
-									label: 'Dashboard',
-									to: '/dashboard',
-									icon: 'i-lucide-layout-dashboard',
-								},
-							],
-							[
-								{
-									label: 'Sign Out',
-									icon: 'i-lucide-log-out',
-									async onSelect() {
-										await $as.clear();
-									},
-									color: 'error',
-								},
-							],
-						]"
-					>
+					<UDropdownMenu :items="userDropdownMenuItems">
 						<UButton
 							:avatar="{
 								src: user?.image || undefined,

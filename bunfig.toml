@@ -1,0 +1,4 @@
+[test]
+# plans/ holds reference code that is not wired into the app.
+pathIgnorePatterns = ["plans/**", "node_modules/**"]
+preload = ["./test/setup.ts"]
