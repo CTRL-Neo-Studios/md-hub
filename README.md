@@ -4,7 +4,7 @@ Google Docs for Markdown, self-hosted: workspaces and folders with sharing, and 
 (live editing, comments, suggestions, version history, publishing).
 
 Work in progress. The design and the phases are in [plans/](plans/README.md). Today the app has sign-in through any
-OpenID Connect provider and user management.
+OpenID Connect provider, workspaces with members, and a file drive: folders, uploads, sharing with roles, and a trash.
 
 Built with Nuxt 4, Nuxt UI, NuxtHub (Drizzle on Postgres) and S3-compatible storage.
 
@@ -38,14 +38,24 @@ All settings are environment variables; `.env.example` lists them.
 | `NUXT_PUBLIC_OIDC_PROVIDER_NAME` | Name on the sign-in button. |
 | `NUXT_S3_ACCESS_KEY_ID`, `NUXT_S3_SECRET_ACCESS_KEY`, `NUXT_S3_BUCKET`, `NUXT_S3_REGION`, `NUXT_S3_ENDPOINT` | File storage. Without a bucket, files are stored on local disk in `.data/blob`. |
 | `NUXT_PUBLIC_SITE_NAME`, `NUXT_PUBLIC_SITE_URL` | Shown in the page title and links. |
+| `NUXT_DRIVE_PERSONAL_WORKSPACES` | `true` (default) gives everyone a personal workspace at first sign-in. `false` for single-company installs. |
 
 The provider must return an `email` claim. A login whose email matches an existing account only takes that account
-over when the provider marks the email as verified.
+over when the provider marks the email as verified. Workspace invitations to an address are accepted the same way:
+when someone signs in with that address verified.
+
+Instance admins (user role `admin`) can list workspaces and set their storage and member limits through
+`GET /api/v1/admin/workspaces` and `PATCH /api/v1/admin/workspaces/<id>/limits`. They get no access to workspace content.
 
 ## Self-hosting
 
 md-hub runs as **one long-lived server process**: realtime editing keeps documents in memory. Serverless platforms and
 several replicas behind a load balancer are not supported.
+
+Serve it over **HTTPS** (a reverse proxy is fine). Session cookies are marked secure and the security headers tell
+browsers to upgrade to HTTPS, so sign-in does not work over plain HTTP.
+
+Uploads are limited to 8 MB per request by the security module's default.
 
 With Docker:
 

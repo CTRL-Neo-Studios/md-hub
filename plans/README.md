@@ -110,13 +110,14 @@ Measured on a 200 KB note with 20,000 edits of history and 50 pending suggestion
 |---|---|
 | Node roles, low to high | `viewer`, `commenter`, `editor`, `owner` |
 | Workspace roles | `owner`, `admin`, `member`, `guest` |
-| Caller | `Subject`: `user`, `guest` (phase 4) or `token` (phase 9) |
-| Access check | `resolveSubject(event)`, `resolveRole(subject, node)`, `requireNodeRole(event, nodeId, minRole)` |
+| Caller | `DriveAccess` (`user`, `workspace`, `membership`); phase 4 adds link guests, phase 9 API tokens |
+| API | `/api/v1/workspaces/<slug>/…` (members, invites, nodes, files, trash, shared), `/api/v1/admin/workspaces` |
+| Access check | `requireDriveAccess(event)` → `DriveAccess`, `nodeChain(access, nodeId)`, `requireNodeRole(access, nodeId, minRole)` (layers/drive/server/utils/access.ts) |
 | Room name | `<workspaceId>/<nodeId>` |
 | Yjs types in a note's room | `doc.getText('content')`, `doc.getMap('suggestions')` |
 | Current content in S3 | `ws/<workspaceId>/n/<nodeId>` |
 | Version in S3 | `ws/<workspaceId>/n/<nodeId>/v/<versionId>` |
-| Routes | `/w/<workspace>/…` browser, `/w/<workspace>/n/<nodeId>` editor, `/s/<token>` share link, `/p/<workspace>/<slug>` published |
+| Routes | `/w/<workspace>` and `/w/<workspace>/f/<folderId>` browser, `/w/<workspace>/n/<nodeId>` editor, `/s/<token>` share link, `/p/<workspace>/<slug>` published |
 
 ## Stack facts checked on 2026-12-11
 

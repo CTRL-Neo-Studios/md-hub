@@ -1,4 +1,4 @@
-import { sendRedirect } from "nuxt/server";
+import { sendRedirect, useServerHooks } from "nuxt/server";
 import { db, schema } from "@nuxthub/db";
 import { eq } from 'drizzle-orm'
 
@@ -15,6 +15,7 @@ export default defineOAuthOidcEventHandler({
 		if (!claims.email) return refuse("The sign-in provider did not share an email address. Allow the email scope and try again.");
 
 		let user = await db.query.user.findFirst({ where: eq(schema.user.id, claims.sub) });
+		let created = false;
 
 		if (!user) {
 			const byEmail = await db.query.user.findFirst({ where: eq(schema.user.email, claims.email) });
@@ -23,7 +24,7 @@ export default defineOAuthOidcEventHandler({
 				if (claims.email_verified !== true) {
 					return refuse("An account with this email already exists. Verify your email address with your sign-in provider, then try again.");
 				}
-				[user] = await db.update(schema.user).set({ id: claims.sub }).where(eq(schema.user.id, byEmail.id)).returning();
+				[user] = await db.update(schema.user).set({ id: claims.sub, emailVerified: true }).where(eq(schema.user.id, byEmail.id)).returning();
 			} else {
 				[user] = await db.insert(schema.user).values({
 					id: claims.sub,
@@ -32,11 +33,17 @@ export default defineOAuthOidcEventHandler({
 					emailVerified: claims.email_verified === true,
 					avatarUrl: claims.picture ?? null,
 				}).returning();
+				created = true;
 			}
+		} else if (!user.emailVerified && claims.email_verified === true && claims.email === user.email) {
+			// Verified since the last sign-in: workspace invitations for this address can now be claimed.
+			[user] = await db.update(schema.user).set({ emailVerified: true }).where(eq(schema.user.id, user.id)).returning();
 		}
 
 		if (!user) return refuse("Could not create your account.");
 		if (user.banned) return refuse("This account has been banned.");
+
+		await useServerHooks().callHook("auth:signed-in", { user, created });
 
 		// Minimal session payload; the database stays the source of truth for role and ban status.
 		await setUserSession(event, {

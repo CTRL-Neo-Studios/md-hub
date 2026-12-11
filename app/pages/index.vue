@@ -1,15 +1,8 @@
 <script setup lang="ts">
-useHead({ title: "Home" });
-
-definePageMeta({
-	middleware: ["signin-if-session-invalid"],
-});
+definePageMeta({ middleware: ['signin-if-session-invalid'] })
+await navigateTo('/w', { replace: true })
 </script>
 
 <template>
 	<UMain />
 </template>
-
-<style scoped>
-@reference "~/assets/css/main.css";
-</style>

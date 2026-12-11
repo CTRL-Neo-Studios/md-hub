@@ -1,0 +1,185 @@
+import { and, asc, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm'
+import { db, schema } from '@nuxthub/db'
+import { hasNodeRole, type NodeRole } from '../../shared/utils/drive'
+import {
+	driveError, isUniqueViolation, isWorkspaceAdmin, nodeBlobKey, nodeChain, requireDestination, requireNodeRole,
+	grantsForSql, rowsOf, withRoles, type DriveAccess,
+} from './access'
+import { useBlob } from './blob'
+
+const nameTaken = () => driveError(409, 'Something with that name is already there')
+
+/** 1 to 255 characters, no slash, not `.` or `..`. */
+export function checkNodeName(name: string) {
+	const trimmed = name.trim()
+	if (!trimmed || trimmed.length > 255 || trimmed.includes('/') || trimmed === '.' || trimmed === '..') throw driveError(400, 'Invalid name')
+	return trimmed
+}
+
+/** Children of a folder (or of the root), folders first, with the caller's role on each; only those the caller can see. */
+export async function listDriveChildren(a: DriveAccess, parentId: string | null) {
+	const inherited = parentId ? (await requireNodeRole(a, parentId, 'viewer')).role : null
+	const children = await db.select().from(schema.node)
+		.where(and(
+			eq(schema.node.workspaceId, a.workspace.id),
+			parentId ? eq(schema.node.parentId, parentId) : isNull(schema.node.parentId),
+			isNull(schema.node.trashedAt),
+		))
+		.orderBy(desc(schema.node.kind), asc(schema.node.name))
+	return withRoles(a, children, inherited)
+}
+
+/** The node with the caller's role, and the ancestors the caller can see (root first). */
+export async function getDriveNode(a: DriveAccess, nodeId: string) {
+	const { role, chain } = await requireNodeRole(a, nodeId, 'viewer')
+	const [node] = await db.select().from(schema.node).where(eq(schema.node.id, nodeId))
+	// Access only widens downwards, so the visible ancestors are an unbroken run just above the node.
+	const path = chain.slice(0, -1).filter(l => l.role).map(({ id, name }) => ({ id, name }))
+	return { node: { ...node!, myRole: role }, path }
+}
+
+/** Creates a node and makes its creator its owner. Storage must already be reserved for `size`. */
+async function insertNode(a: DriveAccess, values: { parentId: string | null, kind: 'folder' | 'file', name: string, mimeType?: string | null, size?: number }) {
+	try {
+		return await db.transaction(async (tx) => {
+			const [node] = await tx.insert(schema.node).values({ ...values, workspaceId: a.workspace.id, createdBy: a.user.id }).returning()
+			await tx.insert(schema.grant).values({ nodeId: node!.id, subjectType: 'member', userId: a.user.id, role: 'owner', createdBy: a.user.id })
+			return { ...node!, myRole: 'owner' as NodeRole }
+		})
+	} catch (error) {
+		if (isUniqueViolation(error)) throw nameTaken()
+		throw error
+	}
+}
+
+export async function createDriveFolder(a: DriveAccess, parentId: string | null, name: string) {
+	await requireDestination(a, parentId)
+	return insertNode(a, { parentId, kind: 'folder', name: checkNodeName(name) })
+}
+
+/** Adds `bytes` to the workspace's storage use, or refuses when that would pass its limit. Negative to release. */
+export async function reserveStorage(workspaceId: string, bytes: number) {
+	const rows = await db.update(schema.workspace)
+		.set({ storageBytes: sql`${schema.workspace.storageBytes} + ${bytes}` })
+		.where(and(
+			eq(schema.workspace.id, workspaceId),
+			sql`(${bytes} <= 0 or ${schema.workspace.limits}->>'storageBytes' is null
+				or ${schema.workspace.storageBytes} + ${bytes} <= (${schema.workspace.limits}->>'storageBytes')::bigint)`,
+		))
+		.returning({ id: schema.workspace.id })
+	if (!rows.length) throw driveError(413, 'Storage limit reached')
+}
+
+export async function uploadDriveFile(a: DriveAccess, parentId: string | null, file: { name: string, type?: string, data: Uint8Array }) {
+	await requireDestination(a, parentId)
+	const name = checkNodeName(file.name)
+	const size = file.data.byteLength
+	await reserveStorage(a.workspace.id, size)
+	let node
+	try {
+		node = await insertNode(a, { parentId, kind: 'file', name, mimeType: file.type || 'application/octet-stream', size })
+	} catch (error) {
+		await reserveStorage(a.workspace.id, -size)
+		throw error
+	}
+	try {
+		await useBlob().put(nodeBlobKey(a.workspace.id, node.id), file.data, { contentType: node.mimeType! })
+	} catch (error) {
+		await db.delete(schema.node).where(eq(schema.node.id, node.id))
+		await reserveStorage(a.workspace.id, -size)
+		throw error
+	}
+	return node
+}
+
+/** The file node and its blob key, for a caller who can view it. */
+export async function requireDriveFile(a: DriveAccess, nodeId: string) {
+	const { node } = await requireNodeRole(a, nodeId, 'viewer')
+	if (node.kind !== 'file') throw driveError(400, 'Not a file')
+	return { node, key: nodeBlobKey(a.workspace.id, node.id) }
+}
+
+export async function renameDriveNode(a: DriveAccess, nodeId: string, name: string) {
+	await requireNodeRole(a, nodeId, 'editor')
+	try {
+		const [node] = await db.update(schema.node).set({ name: checkNodeName(name) }).where(eq(schema.node.id, nodeId)).returning()
+		return node!
+	} catch (error) {
+		if (isUniqueViolation(error)) throw nameTaken()
+		throw error
+	}
+}
+
+/** Moves within the workspace. Needs editor on the node and on the destination; never into itself or below itself. */
+export async function moveDriveNode(a: DriveAccess, nodeId: string, parentId: string | null) {
+	await requireNodeRole(a, nodeId, 'editor')
+	const { chain } = await requireDestination(a, parentId)
+	if (chain.some(l => l.id === nodeId)) throw driveError(400, 'Cannot move a folder into itself')
+	try {
+		const [node] = await db.update(schema.node).set({ parentId }).where(eq(schema.node.id, nodeId)).returning()
+		return node!
+	} catch (error) {
+		if (isUniqueViolation(error)) throw nameTaken()
+		throw error
+	}
+}
+
+export async function trashDriveNode(a: DriveAccess, nodeId: string) {
+	await requireNodeRole(a, nodeId, 'editor')
+	await db.update(schema.node).set({ trashedAt: new Date() }).where(eq(schema.node.id, nodeId))
+}
+
+export async function restoreDriveNode(a: DriveAccess, nodeId: string) {
+	const { chain } = await requireNodeRole(a, nodeId, 'editor', { trash: 'include' })
+	if (!chain.at(-1)!.trashed) throw driveError(400, 'Not in the trash')
+	try {
+		await db.update(schema.node).set({ trashedAt: null }).where(eq(schema.node.id, nodeId))
+	} catch (error) {
+		if (isUniqueViolation(error)) throw nameTaken()
+		throw error
+	}
+}
+
+/** Nodes put in the trash themselves (not those inside a trashed folder) that the caller can edit. */
+export async function listDriveTrash(a: DriveAccess) {
+	const trashed = await db.select().from(schema.node)
+		.where(and(eq(schema.node.workspaceId, a.workspace.id), isNotNull(schema.node.trashedAt)))
+		.orderBy(desc(schema.node.trashedAt))
+	// shortcut: one chain query per trashed node; batch it if trash lists grow large.
+	const roles = await Promise.all(trashed.map(n => nodeChain(a, n.id).then(c => c.at(-1)?.role ?? null)))
+	return trashed.map((n, i) => ({ ...n, myRole: roles[i]! })).filter(n => hasNodeRole(n.myRole, 'editor'))
+}
+
+/** Deletes a trashed node and everything below it, rows first, then the files' bytes. Needs owner. */
+export async function deleteDriveNode(a: DriveAccess, nodeId: string) {
+	const { chain } = await requireNodeRole(a, nodeId, 'owner', { trash: 'include' })
+	if (!chain.at(-1)!.trashed) throw driveError(400, 'Move it to the trash first')
+	const files = rowsOf<{ id: string, size: number }>(await db.execute(sql`
+		with recursive sub as (
+			select "id", "kind", "size" from "node" where "id" = ${nodeId}
+			union all
+			select n."id", n."kind", n."size" from "node" n join sub s on n."parentId" = s."id"
+		)
+		select "id", "size" from sub where "kind" = 'file'
+	`))
+	await db.delete(schema.node).where(eq(schema.node.id, nodeId))
+	await reserveStorage(a.workspace.id, -files.reduce((sum, f) => sum + Number(f.size), 0))
+	// Bytes go last: if this fails, what is left is unreachable storage, never a file that lost its content.
+	if (files.length) await useBlob().del(files.map(f => nodeBlobKey(a.workspace.id, f.id)))
+}
+
+/** Nodes granted to the caller directly whose folder the caller cannot open: otherwise they would be unreachable. */
+export async function listDriveShared(a: DriveAccess) {
+	if (isWorkspaceAdmin(a)) return []
+	const granted = rowsOf<{ id: string }>(await db.execute(sql`
+		select distinct n."id" from "node" n join "grant" g on g."nodeId" = n."id"
+		where n."workspaceId" = ${a.workspace.id} and n."parentId" is not null and n."trashedAt" is null
+			and ${grantsForSql(a)}
+	`))
+	// shortcut: one chain query per granted node; batch it if people get shared many separate items.
+	const chains = await Promise.all(granted.map(g => nodeChain(a, g.id)))
+	const ids = chains.filter(c => !c.some(l => l.trashed) && !c.at(-2)?.role).map(c => c.at(-1)!.id)
+	if (!ids.length) return []
+	const nodes = await db.select().from(schema.node).where(sql`${schema.node.id} in (${sql.join(ids.map(id => sql`${id}`), sql`, `)})`).orderBy(asc(schema.node.name))
+	return nodes.map(n => ({ ...n, myRole: chains.find(c => c.at(-1)!.id === n.id)!.at(-1)!.role! }))
+}

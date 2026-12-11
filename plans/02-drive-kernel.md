@@ -2,6 +2,8 @@
 
 **Depends on:** phase 1.
 
+**Status:** done 2026-12-11 (see "Result"), except S3 itself: files were stored through the local-disk driver.
+
 ## Goal
 
 Workspaces, a tree of folders and files, sharing between members, and a file browser. No editor yet.
@@ -69,3 +71,46 @@ A personal workspace is created at first login. An instance setting turns that o
 ## Not in this phase
 
 Share links and guests (phase 4), the editor (phase 3), user groups, search, file previews, automatic emptying of the trash.
+
+## Result
+
+Where the code is: `layers/drive/server/db/schema.ts`, `layers/drive/server/utils/` (`access.ts` roles, `nodes.ts`, `workspaces.ts`,
+`sharing.ts`, `http.ts` request helpers), 26 handlers under `layers/drive/server/api/v1/`, and the UI under `layers/drive/app/`.
+Migration `server/db/migrations/postgresql/0001_drive.sql` drops the unused `file` table.
+
+What changed from the plan above:
+
+- **`Subject` became `DriveAccess`:** `{ user, workspace, membership }`, loaded once per request from the `[workspace]` route segment.
+  A non-member gets 404 for the workspace itself, so every node route answers 404 before any node is looked up.
+  Roles come from one recursive query over the node's ancestors (`nodeChain`), which also says whether anything above is in the trash.
+- **"All members" excludes guests.** A guest member sees only what is granted to them by name, cannot list members and cannot add to the root.
+- **Invites have no token.** An invite is an email and a role, claimed at sign-in when the provider says the email is verified.
+  Adding an existing account directly also requires its email to be verified; otherwise it becomes an invite. The sign-in handler now
+  updates `emailVerified` when a provider verifies an address later, and fires the server hook `auth:signed-in`, which the drive uses
+  to claim invites and create the personal workspace. The root app does not import the drive.
+- **No `driveAbilities()`.** Checks run on the resolved role with `hasNodeRole(role, min)` (`layers/drive/shared/utils/drive.ts`),
+  shared by server and UI. `nuxt-authorization` adds nothing over that here.
+- **No "new file" button.** An empty file of no type is not useful; phase 3 adds "New note". Files arrive by upload.
+- **Deleting for good needs the trash first and the owner role.** Rows go first, then bytes, so a failure leaves unreachable bytes, never a file without content.
+- **Workspace slugs are fixed** after creation; renaming changes the name only.
+- **Downloads are `attachment`** except raster images, with `nosniff`, so uploaded HTML or SVG never runs on the app's origin.
+- **One migration stream.** drizzle-kit writes one folder for the combined schema, so drive tables are in the root migrations.
+
+Verified:
+- `bun test`: 16 tests. The drive ones (`layers/drive/server/utils/drive.test.ts`) run against in-memory PGlite with every migration
+  applied: role inheritance, highest grant wins, workspace admins, guests and "all members", trash hiding descendants, 13 node
+  operations returning 404 to a member of another workspace, grants refused for outsiders, name conflicts, moving into itself,
+  editor and viewer limits, "shared with me", storage limit and release, member limit, invites claimed only when verified,
+  owner protections, grants removed with the member, and workspace deletion leaving no rows or bytes.
+- Built server against local Postgres 16 with a mock OIDC provider, driven in a browser: personal workspace at first sign-in,
+  new folder, upload of two files, move, adding a member, sharing a folder as editor, the member seeing only that folder,
+  download, trash and restore (no "delete forever" for an editor), a non-member getting the 404 page.
+  By curl: admin list and limits (403 for non-admins), upload over the limit refused (413), deleting a workspace as a
+  member refused (403), as owner leaving no rows and no files on disk.
+
+Found while testing:
+- The configured rate limit (`security.rateLimiter`, 150 requests per 100 s per IP) covers pages and API calls alike. After 160 API
+  calls in a row, both `/api/v1/users/me` and a workspace page answered 429. Every page load and folder change makes several
+  API calls, so one busy user can reach it.
+  Left unchanged; it is the owner's call (see the phase report).
+

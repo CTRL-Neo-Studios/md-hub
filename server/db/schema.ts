@@ -1,5 +1,4 @@
-import {boolean, pgTable, text, timestamp, uuid} from "drizzle-orm/pg-core";
-import {relations} from "drizzle-orm";
+import {boolean, pgTable, text, timestamp} from "drizzle-orm/pg-core";
 
 const createdUpdatedAtColumns = {
 	createdAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
@@ -27,25 +26,3 @@ export const user = pgTable("user", {
 
 	...createdUpdatedAtColumns
 });
-
-export const file = pgTable("file", {
-	id: uuid().primaryKey().defaultRandom(),
-	ownerId: text().references(() => user.id, { onDelete: "set null", onUpdate: "cascade" }),
-	blobPath: text().notNull(),
-	fileName: text(),
-
-	...createdUpdatedAtColumns
-});
-
-// Relations
-
-export const userRelations = relations(user, ({ many }) => ({
-	files: many(file),
-}))
-
-export const fileRelations = relations(file, ({ one }) => ({
-	owner: one(user, {
-		fields: [file.ownerId],
-		references: [user.id],
-	})
-}))
