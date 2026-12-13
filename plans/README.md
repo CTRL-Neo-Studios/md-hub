@@ -77,9 +77,9 @@ Decided by phase 0. Reference code: [00-spike/](00-spike/) (throwaway, not built
 - **Text:** `doc.getText('content')` holds the Markdown: accepted text plus pending insertions. Nothing is written with Yjs
   formatting attributes.
 - **Suggestion marks:** `doc.getMap('suggestions')`, one immutable entry per write, keyed by a random nonce:
-  `{ id, by, kind: 'ins' | 'del', at, ranges: [client, clock, len][] }`. `ranges` are the Yjs item IDs of the characters
-  the write inserted (`ins`) or marked for deletion (`del`). `by` is the subject id; `id` groups writes into one suggestion.
-  Entries are only created and deleted, never changed.
+  `{ id, by, name, kind: 'ins' | 'del', at, ranges: [client, clock, len][] }`. `ranges` are the Yjs item IDs of the characters
+  the write inserted (`ins`) or marked for deletion (`del`). `by` is the subject id and `name` the author's name, both checked
+  by the server; `id` groups writes into one suggestion. Entries are only created and deleted, never changed.
 - **Why IDs, not attributes:** a mark follows its characters' identity, so concurrent edits cannot move it. Yjs 13 text attributes
   were tried first and fail: when an editor accepts a suggestion while its author keeps typing, the mark leaks onto the
   following accepted text, or the new characters lose theirs, and the server then rejects the author's valid update.
@@ -87,8 +87,9 @@ Decided by phase 0. Reference code: [00-spike/](00-spike/) (throwaway, not built
 - **Review:** accept or reject deletes the right characters and the entries of that suggestion in one transaction. Entries written
   concurrently by the author have new nonces, so they survive and stay pending.
 - **Binding:** a fork of `y-codemirror.next` 0.3.6's sync plugin (about 60 lines) plus a CodeMirror transaction filter. The fork
-  writes the map entry in the same Yjs transaction as the text. Remote selections and `Y.UndoManager` from `y-codemirror.next`
-  are reused. Undo is `Y.UndoManager` over both types.
+  writes the map entry in the same Yjs transaction as the text. Remote selections from `y-codemirror.next` are reused.
+  Undo is `Y.UndoManager` over both types, run by md-hub's own `undoStep`: text an undo or redo puts back has new Yjs ids,
+  so it gets a fresh `ins` entry in the same transaction.
 - **Server check:** a suggester's update is decoded with `Y.decodeUpdate` and read against the live document, without a copy.
   It may only add text from the sender's own Yjs client ids, each character covered by a new `ins` entry of the sender;
   add `del` entries over visible accepted text; delete the sender's own pending text; and remove the sender's own entries.
@@ -112,9 +113,11 @@ Measured on a 200 KB note with 20,000 edits of history and 50 pending suggestion
 | Workspace roles | `owner`, `admin`, `member`, `guest` |
 | Caller | `Caller` (`workspace`, optional `user`, `membership`, `link`) reads; `DriveAccess` (a member: `user` and `membership` set) changes the drive. Phase 9 adds API tokens |
 | API | `/api/v1/workspaces/<slug>/…` (members, invites, nodes, links, files, trash, shared), `/api/v1/links/<token>/…` (nodes, files), `/api/v1/guest`, `/api/v1/admin/workspaces`; comments at `…/nodes/<id>/threads` and `…/nodes/<id>/comments` under both prefixes |
-| Comment anchor (notes) | `{ start, end }`: Yjs relative positions as JSON (layers/md/shared/anchors.ts) |
+| Comment anchor (notes) | `{ start, end }`: Yjs relative positions as JSON (layers/md/shared/anchors.ts); a reply thread on a suggestion adds `suggestion: <id>` |
 | Access check | `requireDriveAccess(event)` → `DriveAccess`, `requireLinkAccess(event)` → `Caller`, `resolveLink(token, user?)`, `nodeChain(caller, nodeId)`, `requireNodeRole(caller, nodeId, minRole)` (layers/drive/server/utils/access.ts, http.ts) |
 | Room tokens | `session` for members; a share link's token otherwise |
+| Room messages from the server | stateless JSON `{ type }`: `role` (with `role`, after each authentication), `comments`, `versions`; a refused suggestion closes the connection with reason `suggestion-refused` |
+| Drive hooks for apps | `drive:room:seed`, `drive:room:stored`, `drive:room:content`, `drive:room:restore`, `drive:room:check` (layers/drive/shared/types/hooks.d.ts) |
 | Room name | `<workspaceId>/<nodeId>` |
 | Yjs types in a note's room | `doc.getText('content')`, `doc.getMap('suggestions')` |
 | Current content in S3 | `ws/<workspaceId>/n/<nodeId>` |

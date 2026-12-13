@@ -4,11 +4,14 @@ import { eq } from 'drizzle-orm'
 import * as Y from 'yjs'
 import { db, schema } from '@nuxthub/db'
 import type { User } from '#shared/types/db'
-import { hasNodeRole, type Author, type GuestIdentity } from '../../shared/utils/drive'
+import { hasNodeRole, type Author, type GuestIdentity, type NodeRole } from '../../shared/utils/drive'
 import { loadDriveAccess, requireNodeRole, resolveLink, type Caller, type DriveNode } from './access'
 
-/** What a connection carries from its WebSocket upgrade: the signed-in user, or the identity of a visitor without an account. */
-export type RoomContext = { user?: User, guest?: GuestIdentity }
+/**
+ * What a connection carries from its WebSocket upgrade: the signed-in user, or the identity of a visitor without an account.
+ * `role` is added when the connection is authorised.
+ */
+export type RoomContext = { user?: User, guest?: GuestIdentity, role?: NodeRole }
 const authorOf = (context?: RoomContext): Author | null => context?.user
 	? { kind: 'user', id: context.user.id, name: context.user.username }
 	: context?.guest ? { kind: 'guest', id: context.guest.id, name: context.guest.name } : null
@@ -21,6 +24,9 @@ export const memberToken = 'session'
  */
 export const roomLimits = { messageBytes: 1024 * 1024, messagesPerSecond: 100, roomBytes: 16 * 1024 * 1024 }
 const tooBig = { code: 1009, reason: 'Message Too Big' }
+/** Why the room closes a commenter's connection whose update the app refused (`drive:room:check`). */
+export const refusedReason = 'suggestion-refused'
+const syncStep1 = 0
 
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 const roomPattern = new RegExp(`^(${uuid})/(${uuid})$`)
@@ -79,26 +85,63 @@ async function roomCaller(token: string, context: RoomContext, workspaceId: stri
 export function createRoomServer(timing: { debounce?: number, maxDebounce?: number } = {}) {
 	// An upper bound on each open room's document size: its size when loaded or last stored, plus every change since.
 	const sizes = new Map<string, number>()
+	const nodes = new Map<string, DriveNode>()
+	// Per room, the connection (socket id) that first wrote with each Yjs client id.
+	const owners = new Map<string, Map<number, string>>()
 	return new Hocuspocus({
 		quiet: true,
 		debounce: 2000,
 		maxDebounce: 10000,
 		...timing,
 
-		// Viewers and commenters may read; editors and owners may write. Runs again on every reconnect,
-		// and after `closeWorkspaceRooms` when the client authenticates again.
+		// Viewers read; editors and owners write. Commenters with an identity write too, but only what the app's check
+		// allows (`beforeSync`). Runs again on every reconnect, and after `closeWorkspaceRooms` when the client authenticates again.
 		async onAuthenticate({ documentName, token, context, connectionConfig }: onAuthenticatePayload<RoomContext>) {
 			const room = parseRoomName(documentName)
 			const caller = room && await roomCaller(token, context, room.workspaceId)
 			const role = caller && await requireNodeRole(caller, room.nodeId, 'viewer').then(r => r.role, () => null)
 			// Thrown without a message: Hocuspocus logs every hook error that has one, and a refusal is routine.
 			if (!role) throw { reason: 'permission-denied' }
-			connectionConfig.readOnly = !hasNodeRole(role, 'editor')
+			connectionConfig.readOnly = !hasNodeRole(role, 'editor') && !(role === 'commenter' && authorOf(context))
+			return { role }
+		},
+
+		// The client learns its role here: the scope Hocuspocus sends cannot tell a commenter from an editor.
+		async connected({ connection, context }) {
+			connection.sendStateless(JSON.stringify({ type: 'role', role: context.role }))
 		},
 
 		async onLoadDocument({ documentName, document }) {
 			const node = await roomNode(documentName)
-			if (node) await fillRoom(node, document)
+			if (node) {
+				nodes.set(documentName, node)
+				await fillRoom(node, document)
+			}
+		},
+
+		// Every update a commenter sends is checked before it is applied; a refused one closes the connection.
+		// A commenter may not write with a Yjs client id another connection wrote with first.
+		async beforeSync({ documentName, document, connection, context, type, payload }) {
+			if (connection.readOnly || type === syncStep1) return
+			let byClient = owners.get(documentName)
+			if (!byClient) owners.set(documentName, byClient = new Map())
+			const checked = context.role === 'commenter'
+			for (const client of Y.parseUpdateMeta(payload).from.keys()) {
+				const owner = byClient.get(client)
+				if (checked && owner !== undefined && owner !== connection.socketId) throw { reason: refusedReason, detail: 'client id of another connection' }
+				byClient.set(client, connection.socketId)
+			}
+			if (!checked) return
+			const node = nodes.get(documentName)
+			const clientIds = new Set([...byClient].filter(([, socket]) => socket === connection.socketId).map(([client]) => client))
+			const result: { error: string | null } = { error: 'no app checks this room' }
+			if (node) await useServerHooks().callHook('drive:room:check', { node, document, update: payload, author: authorOf(context)!, clientIds, result })
+			if (result.error) throw { reason: refusedReason, detail: result.error }
+		},
+
+		async onDisconnect({ documentName, socketId }) {
+			const byClient = owners.get(documentName)
+			for (const [client, socket] of byClient ?? []) if (socket === socketId) byClient!.delete(client)
 		},
 
 		async afterLoadDocument({ documentName, document }) {
@@ -117,6 +160,8 @@ export function createRoomServer(timing: { debounce?: number, maxDebounce?: numb
 
 		async afterUnloadDocument({ documentName }) {
 			sizes.delete(documentName)
+			nodes.delete(documentName)
+			owners.delete(documentName)
 		},
 
 		async onStoreDocument({ documentName, document, lastContext }: onStoreDocumentPayload<RoomContext>) {

@@ -1,13 +1,10 @@
 /// <reference types="bun" />
-import { afterAll, beforeEach, describe, expect, it } from 'bun:test'
+import { beforeEach, describe, expect, it } from 'bun:test'
 import { sql } from 'drizzle-orm'
 import { useServerHooks } from 'nuxt/server'
-import crossws from 'crossws/adapters/bun'
-import { HocuspocusProvider } from '@hocuspocus/provider'
-import type * as Y from 'yjs'
 import { useTestBlob, useTestDb } from '../../../../test/db'
+import { roomHarness, until } from '../../../../test/rooms'
 import type { User } from '#shared/types/db'
-import type { RoomConnection } from './rooms'
 
 const { db, schema } = await useTestDb()
 useTestBlob()
@@ -19,85 +16,32 @@ const ws = await import('./workspaces')
 const rooms = await import('./rooms')
 const comments = await import('./comments')
 
-// The rooms route, as server/api/v1/rooms.ts wires it, with the user named by `?as=` (or a guest by `?guest=`)
-// instead of a session cookie.
-let server = rooms.createRoomServer({ debounce: 20, maxDebounce: 50 })
-const users = new Map<string, User>()
-const connections = new WeakMap<object, RoomConnection>()
-const adapter = crossws({
-	hooks: {
-		open(peer) {
-			const params = new URL(peer.request.url).searchParams
-			const guest = params.get('guest')
-			const context = { user: users.get(params.get('as') ?? ''), guest: guest ? { id: guest, name: guest, color: '#000000' } : undefined }
-			connections.set(peer, rooms.openRoomConnection(server, peer, context))
-		},
-		message(peer, message) { connections.get(peer)?.handleMessage(message.uint8Array()) },
-		close(peer, details) { connections.get(peer)?.handleClose({ code: details.code ?? 1000, reason: details.reason ?? '' }) },
-	},
-})
-const http = Bun.serve({ port: 0, websocket: adapter.websocket, fetch: (request, s) => adapter.handleUpgrade(request, s) })
-afterAll(() => http.stop(true))
+const h = roomHarness(rooms)
+const { join } = h
 
 // The rooms plugin's wiring, and a record of what apps would be told.
 const stored: string[] = []
-useServerHooks().hook('drive:access:changed', ({ workspaceId }) => rooms.closeWorkspaceRooms(server, workspaceId))
+useServerHooks().hook('drive:access:changed', ({ workspaceId }) => rooms.closeWorkspaceRooms(h.server, workspaceId))
 useServerHooks().hook('drive:comments:changed', ({ workspaceId, nodeId, threadId }) =>
-	rooms.notifyRoom(server, workspaceId, nodeId, { type: 'comments', threadId }))
+	rooms.notifyRoom(h.server, workspaceId, nodeId, { type: 'comments', threadId }))
 useServerHooks().hook('drive:room:stored', ({ document }) => { stored.push(document.getText('content').toString()) })
 useServerHooks().hook('drive:room:seed', ({ node, document }) => { if (node.name === 'seeded.md') document.getText('content').insert(0, 'from the file') })
-
-const until = async (check: () => boolean, ms = 3000) => {
-	for (const end = Date.now() + ms; !check();) {
-		if (Date.now() > end) throw new Error('timed out')
-		await Bun.sleep(10)
-	}
-}
-
-type Peer = {
-	provider: HocuspocusProvider, text: Y.Text, failed: () => string | undefined, readOnly: () => boolean, disconnects: () => number
-	/** Stateless messages received from the server. */
-	messages: string[]
-}
-const open: HocuspocusProvider[] = []
-/** Joins as a member (`user`), or through a share link (`token`) as that user or as a guest without an account. */
-async function join(user: User | undefined, room: string, token = rooms.memberToken): Promise<Peer> {
-	let failed: string | undefined
-	let readOnly = false
-	let disconnects = 0
-	const messages: string[] = []
-	// As the note page does: when the server closes the room (access changed), authenticate again.
-	const provider: HocuspocusProvider = new HocuspocusProvider({
-		onClose: () => void provider.authenticate(),
-		url: `ws://localhost:${http.port}/?${user ? `as=${user.id}` : 'guest=visitor'}`,
-		name: room,
-		token,
-		onAuthenticationFailed: ({ reason }) => { failed = reason },
-		onAuthenticated: ({ scope }) => { readOnly = scope === 'readonly' },
-		onDisconnect: () => { disconnects++ },
-		onStateless: ({ payload }) => { messages.push(payload) },
-	})
-	open.push(provider)
-	await until(() => provider.isSynced || failed !== undefined)
-	return { provider, text: provider.document.getText('content'), failed: () => failed, readOnly: () => readOnly, disconnects: () => disconnects, messages }
-}
 
 let seq = 0
 async function newUser() {
 	const id = `r${++seq}`
 	const [user] = await db.insert(schema.user).values({ id, username: id, email: `${id}@x.org`, emailVerified: true }).returning()
-	users.set(id, user!)
+	h.users.set(id, user!)
 	return user!
 }
 
 const defaultLimits = { ...rooms.roomLimits }
 let owner: User, viewer: User, a: Awaited<ReturnType<typeof access.loadDriveAccess>>, room: string, noteId: string
 beforeEach(async () => {
-	for (const p of open.splice(0)) p.destroy()
+	h.reset()
 	Object.assign(rooms.roomLimits, defaultLimits)
 	await db.execute(sql`truncate "workspace", "user" cascade`)
 	stored.length = 0
-	server = rooms.createRoomServer({ debounce: 20, maxDebounce: 50 })
 	owner = await newUser()
 	viewer = await newUser()
 	a = await access.loadDriveAccess(owner, (await ws.createWorkspace(owner, { name: 'Rooms' })).slug)
@@ -113,7 +57,7 @@ describe('rooms', () => {
 		const editor = await join(owner, room)
 		editor.text.insert(0, 'hello')
 		await until(() => stored.includes('hello'))
-		server = rooms.createRoomServer()
+		h.server = rooms.createRoomServer()
 		const again = await join(owner, room)
 		expect(again.text.toString()).toBe('hello')
 	})
@@ -128,7 +72,7 @@ describe('rooms', () => {
 		editor.text.insert(4, '!')
 		await until(() => peer.text.toString().endsWith('!'))
 		await Bun.sleep(100)
-		expect(server.documents.get(room)!.getText('content').toString()).toBe('base!')
+		expect(h.server.documents.get(room)!.getText('content').toString()).toBe('base!')
 		expect(editor.text.toString()).toBe('base!')
 	})
 
@@ -146,7 +90,7 @@ describe('rooms', () => {
 		await sharing.setGrant(a, noteId, { subjectType: 'member', userId: viewer.id, role: 'editor' })
 		await until(() => !peer.readOnly() && peer.provider.isSynced)
 		peer.text.insert(0, 'now editing')
-		await until(() => server.documents.get(room)?.getText('content').toString() === 'now editing')
+		await until(() => h.server.documents.get(room)?.getText('content').toString() === 'now editing')
 	})
 
 	it('nobody outside the workspace, nobody signed out, and no malformed room', async () => {
@@ -166,7 +110,7 @@ describe('rooms', () => {
 		const guest = await join(undefined, room, link.token)
 		expect(guest.readOnly()).toBe(false)
 		guest.text.insert(0, 'by a guest')
-		await until(() => server.documents.get(room)?.getText('content').toString() === 'by a guest')
+		await until(() => h.server.documents.get(room)?.getText('content').toString() === 'by a guest')
 		// Anonymous editing switched off: the open session drops to read-only without reloading.
 		await ws.setWorkspacePolicies(a, { anonymousEdit: false })
 		await until(() => guest.readOnly() && guest.provider.isSynced)
@@ -215,8 +159,8 @@ describe('rooms', () => {
 	it('a new comment reaches everyone in the note\'s room, readers included', async () => {
 		const peer = await join(viewer, room)
 		const { id } = await comments.createThread(a, { kind: 'user', id: owner.id, name: owner.username }, noteId, { anchor: {}, quote: '', body: 'hi' })
-		await until(() => peer.messages.length > 0)
-		expect(JSON.parse(peer.messages[0]!)).toEqual({ type: 'comments', threadId: id })
+		await until(() => peer.messages.some(m => JSON.parse(m).type === 'comments'))
+		expect(peer.messages.map(m => JSON.parse(m))).toContainEqual({ type: 'comments', threadId: id })
 	})
 
 	it('an empty room is seeded by the app, and opening it without editing stores nothing', async () => {

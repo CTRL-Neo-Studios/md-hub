@@ -2,6 +2,8 @@
 
 **Depends on:** phases 0, 5 and 6.
 
+**Status:** done 2026-12-13 (see "Result").
+
 ## Goal
 
 Suggesting mode as in Google Docs: what you type appears inline as a suggestion, and an editor accepts or rejects it.
@@ -75,3 +77,67 @@ Found in phase 0 with the live preview. Each is "fix in editor" unless marked.
 ## Not in this phase
 
 Suggestions on file names or folders, per-character authorship of accepted text, suggestion notifications.
+
+## Result
+
+Where the code is: in `layers/md`, `shared/suggestions.ts` (model, `cleanText`, `listSuggestions`, `review`, the server check
+`checkSuggesterUpdate`) and `shared/suggest-editor.ts` (sync plugin fork, transaction filter, marks, `undoStep`); the md
+wiring in `server/utils/notes.ts`; the UI in `NoteEditor`, `NoteView` (mode switch) and `NoteComments` (suggestion cards).
+In `layers/drive`, the room server (`server/utils/rooms.ts`) and the hook `drive:room:check`.
+
+What changed from the plan above:
+
+- **The check runs in Hocuspocus's `beforeSync` hook,** which hands over the update of a sync step 2 or update message already
+  separated from the y-protocols framing, instead of decoding the raw message in `beforeHandleMessage`.
+- **Entries carry the author's `name`,** checked by the server like `by`, for the hover card and the panel. The colour comes from
+  the subject id. The hover card is the browser's tooltip ("Insertion suggested by bob, <time>").
+- **The client learns its role from the room** (a stateless `role` message after each authentication): Hocuspocus's scope
+  cannot tell a commenter from an editor. The editor appears once synced and the role is known, so a commenter never types
+  in Editing mode.
+- **A refused update closes the room connection with the reason `suggestion-refused`.** The client then shows "Your last change
+  could not be saved" with a Reload button instead of reconnecting: its copy still holds the refused change and would be
+  refused again. Hocuspocus logs each refusal with the reason.
+- **Who suggests:** members with `commenter`, signed-in users with a commenter link, and visitors without an account with a
+  commenter link when anonymous editing is on (otherwise phase 4 already caps them to `viewer`). A commenter without an
+  identity stays read-only. Commenters cannot paste or drop images (uploading is an editor's write).
+- **Undo is md-hub's `undoStep`, not y-codemirror.next's undo plugin.** Text that an undo or redo puts back gets new Yjs ids, so
+  the step adds a fresh `ins` entry in the same transaction; y-codemirror.next's plugin restores the selection from inside the
+  undo's transaction and is left out. The check accepts an `ins` entry over deleted text (a redo puts back the entry of text
+  that is gone) and reads a map key from the item's neighbour (a redo writes it that way). Undoing a backspace inside your own
+  suggestion brings the text back as a suggestion of its own.
+- **A restore always rejects pending suggestions,** also when the version's text equals the current clean text
+  (`restoreVersion` now calls the restore hook in that case too, without saving a version).
+- **Replies to a suggestion** are a thread whose anchor adds `suggestion: <id>`. The card shows it while the suggestion is
+  pending; after review it is an ordinary thread on the text (or "Original text removed").
+- **Entries whose text an editor deleted stay in the map,** invisible, until someone accepts or rejects all.
+- **Rendering fixes 1 to 3 are in the editor package 0.5.2:** a facet `forceSource` (ranges that render as Markdown source, as
+  if the selection touched them) used by the callout, table, properties, list, task and inline syntax plugins; table cells
+  resync after a write the filter changed, and focus moves to the main editor when a table turns into source. `NoteEditor`
+  feeds it the ranges of the pending suggestions.
+
+Verified:
+- `bun test` (69 tests). `layers/md/shared/suggestions.test.ts`: the spike's 17 tests against the moved code (bun with
+  happy-dom), random edits by two suggesters for the `cleanText` properties (accept all then clean = every suggestion
+  applied; reject all then clean = original), undo and redo while suggesting accepted step by step by the server check, and
+  the check on a 200 KB note under 10 ms. `layers/md/server/utils/suggest-rooms.test.ts`, through the room server: a
+  commenter's suggestion and delete mark are applied and the commenter is told its role; refused are a plain insertion, a
+  deletion of accepted text, a write outside the note, an entry under another author, accepting someone else's suggestion, a
+  `del` entry over pending text and a write with another connection's Yjs client id; a guest with a commenter link suggests
+  under their own id and cannot spoof another guest's; the file and `roomContent` (versions, publishing) get the clean text;
+  a restore rejects pending suggestions. `versions.test.ts`: restoring the current text still rejects them.
+- Editor package (before its release, on the branch that became 0.5.2): its `bun run test` (188 tests, 5 new) and
+  `bun run test:types`.
+- Built server against local Postgres with a mock OIDC provider, an owner and a commenter in two browsers: the commenter saw
+  "Suggesting" and its typing and deletions showed on the owner's side in its colour with the hover text and as cards; the
+  owner switched between Editing (plain text) and Suggesting (marked in the owner's colour); replied to a suggestion (the
+  reply showed on the commenter's card), accepted one, rejected one; the commenter withdrew one (its reply thread moved to
+  the comments as "Original text removed"); undo and redo of typing and backspacing as a commenter were accepted by the
+  server; suggestions at the same spot by both stayed, in both browsers; the owner deleting a range holding a pending
+  insertion left both browsers with the same text; the stored file and a named version had no pending text. With the editor
+  fixes (from the branch before its release): a suggestion in a callout and a struck table cell showed on the other side
+  with the block as source, a struck list marker showed as a raw `- `, and the callout went back to its widget after
+  "Reject all".
+
+Not verified: list renumbering by an Editing-mode peer; the properties panel and a table cell edited through the table widget
+in a browser (covered by the editor branch's happy-dom tests only); two people typing at the same moment (the test browser
+drops typed input in the tab without focus).

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { GuestIdentity, NodeRole, VersionView } from '#layers/drive/shared/utils/drive'
 import type { NotePerson } from '#layers/md/app/utils/presence'
+import type { Suggestion } from '#layers/md/shared/suggestions'
 
 // A note with its comments (and, for members, its history) beside it, for members and through share links alike.
 const props = defineProps<{
@@ -23,6 +24,16 @@ const activeThread = ref<string | null>(null)
 const positions = ref<Record<string, number | null>>({})
 const hasSelection = ref(false)
 const editor = useTemplateRef('editor')
+/** The role the room gave (live), and the pending suggestions. */
+const role = ref<NodeRole | null>(null)
+const suggesting = ref(false)
+const suggestions = ref<Suggestion[]>([])
+const canEdit = computed(() => !readOnly.value && hasNodeRole(role.value, 'editor'))
+const modes = [{ label: 'Editing', value: 'editing', icon: 'i-lucide-pencil' }, { label: 'Suggesting', value: 'suggesting', icon: 'i-lucide-message-square-diff' }]
+const mode = computed({
+	get: () => (suggesting.value || !canEdit.value ? 'suggesting' : 'editing'),
+	set: (value: string) => { suggesting.value = value === 'suggesting' },
+})
 
 // Versions are for members only: a share link must not show text removed before the note was shared.
 const tabs = props.linkToken
@@ -65,11 +76,18 @@ const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyl
 				<USkeleton v-else class="h-40 w-full" />
 			</div>
 			<!-- Kept mounted while a version is shown: it holds the connection to the room. -->
-			<div v-show="!version">
+			<div v-show="!version" class="flex flex-col gap-3">
+				<div v-if="role && !readOnly" class="flex justify-end">
+					<UTabs v-if="canEdit" v-model="mode" :items="modes" :content="false" size="xs" />
+					<UBadge v-else label="Suggesting" icon="i-lucide-message-square-diff" color="neutral" variant="subtle" />
+				</div>
 				<NoteEditor
 					ref="editor"
 					v-model:people="people"
 					v-model:read-only="readOnly"
+					v-model:role="role"
+					v-model:suggesting="suggesting"
+					v-model:suggestions="suggestions"
 					v-model:active-thread="activeThread"
 					v-model:positions="positions"
 					v-model:has-selection="hasSelection"
@@ -97,6 +115,11 @@ const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyl
 				:can-moderate="hasNodeRole(myRole, 'editor')"
 				:has-selection="hasSelection"
 				:anchor-selection="() => editor?.anchorSelection() ?? null"
+				:suggestions="suggestions"
+				:can-review="canEdit"
+				:review="(accept, id) => editor?.review(accept, id)"
+				:focus-suggestion="id => editor?.focusSuggestion(id)"
+				:anchor-suggestion="id => editor?.anchorSuggestion(id) ?? null"
 			/>
 			<NoteHistory
 				v-else
@@ -104,7 +127,7 @@ const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyl
 				v-model:selected="version"
 				:api="api"
 				:node-id="nodeId"
-				:can-edit="!readOnly"
+				:can-edit="canEdit"
 			/>
 		</aside>
 	</div>

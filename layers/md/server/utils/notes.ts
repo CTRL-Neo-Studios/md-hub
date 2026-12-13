@@ -7,6 +7,7 @@ import { useBlob } from '../../../drive/server/utils/blob'
 import { writeDriveFile } from '../../../drive/server/utils/nodes'
 import { addVersion, contentHash, newestVersion } from '../../../drive/server/utils/versions'
 import { replaceText } from '../../shared/text'
+import { checkSuggesterUpdate, cleanText, review } from '../../shared/suggestions'
 
 type DriveNode = typeof schema.node.$inferSelect
 
@@ -28,10 +29,10 @@ export async function seedNote(node: DriveNode, document: Y.Doc) {
 }
 
 /**
- * The note's text as bytes: what leaves the room as its file and its versions (plans/README.md, invariant 7).
- * Phase 8 makes this the clean text.
+ * The note's clean text as bytes (no pending insertions, text only marked for deletion kept):
+ * what leaves the room as its file, its versions and its published page (plans/README.md, invariant 7).
  */
-export const noteContent = (document: Y.Doc) => new TextEncoder().encode(noteText(document).toString())
+export const noteContent = (document: Y.Doc) => new TextEncoder().encode(cleanText(noteText(document)))
 
 /** Writes the note's text back to its file. */
 export async function exportNote(node: DriveNode, document: Y.Doc) {
@@ -50,9 +51,16 @@ export async function autoVersion(node: DriveNode, document: Y.Doc, author: Auth
 	await addVersion(node, { kind: 'auto', data, author })
 }
 
-/** Makes the note's text `data` as one ordinary edit that people in the note see live (`replaceText`). */
+/**
+ * Makes the note's text `data` as one ordinary edit that people in the note see live (`replaceText`).
+ * Pending suggestions are rejected in the same change, so the diff runs against the clean text.
+ */
 export function restoreNote(document: Y.Doc, data: Uint8Array) {
-	replaceText(noteText(document), new TextDecoder().decode(data).replace(/\r\n?/g, '\n'))
+	const text = noteText(document)
+	document.transact(() => {
+		review(text, false)
+		replaceText(text, new TextDecoder().decode(data).replace(/\r\n?/g, '\n'))
+	})
 }
 
 /** Markdown files open as notes: their room holds the text, and the file and the versions follow the room. */
@@ -68,4 +76,7 @@ export function wireNotes() {
 		if (isNote(node)) content.data = noteContent(document)
 	})
 	hooks.hook('drive:room:restore', ({ node, document, data }) => (isNote(node) ? restoreNote(document, data) : undefined))
+	hooks.hook('drive:room:check', ({ node, document, update, author, clientIds, result }) => {
+		if (isNote(node)) result.error = checkSuggesterUpdate(document, update, author, clientIds)
+	})
 }

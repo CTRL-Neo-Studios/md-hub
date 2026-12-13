@@ -5,6 +5,7 @@ import * as Y from 'yjs'
 import { useTestBlob, useTestDb } from '../../../../test/db'
 import type { User } from '#shared/types/db'
 import { createAnchor, resolveAnchor } from '../../shared/anchors'
+import { marksOf } from '../../shared/suggestions'
 
 const { db, schema } = await useTestDb()
 const blob = useTestBlob()
@@ -92,6 +93,17 @@ describe('note versions', () => {
 		const count = (await versions.listVersions(a, node.id)).length
 		await versions.restoreVersion(a, me(), node.id, v1.id)
 		expect(await versions.listVersions(a, node.id)).toHaveLength(count)
+
+		// Even then, pending suggestions are rejected: the note holds exactly the version.
+		await held.transact(() => {
+			const d = held.document!
+			const clock = Y.getState(d.store, d.clientID)
+			text.insert(0, 'pending ')
+			marksOf(d).set('k', { id: 's', by: 'x', name: 'x', kind: 'ins', at: 0, ranges: [[d.clientID, clock, 8]] })
+		})
+		await versions.restoreVersion(a, me(), node.id, v1.id)
+		expect(text.toString()).toBe('Intro.\n\nKeep this sentence.\n\nOld ending.\n')
+		expect(marksOf(held.document!).size).toBe(0)
 		await held.disconnect()
 	})
 

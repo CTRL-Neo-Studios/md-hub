@@ -136,8 +136,8 @@ export async function restoreVersion(a: DriveAccess, author: Author, nodeId: str
 		const document = connection.document!
 		const current = await documentContent(node, document)
 		if (!current) throw driveError(400, 'This file has no versions')
-		if (contentHash(current) === contentHash(data)) return
-		await addVersion(node, { kind: 'restore', data: current, author })
+		// The same bytes: nothing to keep, but the app still makes the room hold exactly `data` (md rejects pending suggestions).
+		if (contentHash(current) !== contentHash(data)) await addVersion(node, { kind: 'restore', data: current, author })
 		await useServerHooks().callHook('drive:room:restore', { node, document, data })
 	} finally {
 		// Stores the room right away, which writes the file.

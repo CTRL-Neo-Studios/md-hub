@@ -14,6 +14,11 @@ declare module '@nuxt/schema' {
 		'drive:room:content': (payload: { node: DriveNode, document: Y.Doc, content: { data?: Uint8Array } }) => void | Promise<void>
 		/** The app makes `document` hold `data` (bytes from `drive:room:content`), as one change. */
 		'drive:room:restore': (payload: { node: DriveNode, document: Y.Doc, data: Uint8Array }) => void | Promise<void>
+		/**
+		 * A commenter sent `update` to the node's room: the app sets `result.error` to why it is refused, or to null to apply it.
+		 * Left as it is, the update is refused. `clientIds` are the Yjs client ids the connection owns.
+		 */
+		'drive:room:check': (payload: { node: DriveNode, document: Y.Doc, update: Uint8Array, author: Author, clientIds: Set<number>, result: { error: string | null } }) => void | Promise<void>
 		/** A node's versions changed: open rooms of the node tell their clients. */
 		'drive:versions:changed': (payload: { workspaceId: string, nodeId: string }) => void | Promise<void>
 		/** Grants, memberships or the tree changed in a workspace: open rooms there re-check access. */

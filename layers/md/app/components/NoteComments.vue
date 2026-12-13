@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import type { GuestIdentity, ThreadView } from '#layers/drive/shared/utils/drive'
+import { colorOf, type GuestIdentity, type ThreadView } from '#layers/drive/shared/utils/drive'
 import type { TextAnchor } from '#layers/md/shared/anchors'
+import type { Suggestion } from '#layers/md/shared/suggestions'
 import type { NoteComments } from '#layers/md/app/composables/useNoteComments'
 
 const props = defineProps<{
@@ -14,12 +15,33 @@ const props = defineProps<{
 	hasSelection: boolean
 	/** Makes the anchor of a new thread from the editor's selection. */
 	anchorSelection: () => { anchor: TextAnchor, quote: string } | null
+	/** Pending suggestions in document order (from `NoteEditor`). */
+	suggestions: Suggestion[]
+	/** Editors accept and reject; authors withdraw their own. */
+	canReview: boolean
+	review: (accept: boolean, id?: string) => void
+	focusSuggestion: (id: string) => void
+	/** The anchor of a reply thread on a suggestion (it carries the suggestion's id). */
+	anchorSuggestion: (id: string) => { anchor: TextAnchor & { suggestion: string }, quote: string } | null
 }>()
 const activeThread = defineModel<string | null>('activeThread', { default: null })
 
+// Replies to a suggestion are a thread whose anchor names it; shown on the suggestion while it is pending.
+const suggestionOf = (t: ThreadView) => (t.anchor as { suggestion?: unknown } | null)?.suggestion
+const threadOf = (id: string) => props.comments.threads.value.find(t => suggestionOf(t) === id)
+const pending = computed(() => new Set(props.suggestions.map(s => s.id)))
+const suggestionReplies = ref<Record<string, string>>({})
+async function replyToSuggestion(id: string) {
+	const body = suggestionReplies.value[id] ?? ''
+	const thread = threadOf(id)
+	const picked = thread ? null : props.anchorSuggestion(id)
+	const sent = thread ? await props.comments.reply(thread.id, body) : picked && await props.comments.start(picked.anchor, picked.quote, body)
+	if (sent) suggestionReplies.value[id] = ''
+}
+
 const showResolved = ref(false)
 const threads = computed(() => props.comments.threads.value
-	.filter(t => showResolved.value || !t.resolvedAt)
+	.filter(t => (showResolved.value || !t.resolvedAt) && !pending.value.has(suggestionOf(t) as string))
 	// Document order; threads whose text is gone come last.
 	.map(t => ({ ...t, at: props.positions[t.id] ?? null }))
 	.sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity)))
@@ -45,7 +67,7 @@ async function saveEdit() {
 const cards = useTemplateRef<HTMLElement[]>('cards')
 // Picked in the editor: bring its card into view.
 watch(activeThread, id => cards.value?.find(c => c.dataset.thread === id)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
-const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+const when = (iso: string | number) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 const isMine = (comment: ThreadView['comments'][number]) => comment.author.id === props.me.id
 </script>
 
@@ -77,6 +99,72 @@ const isMine = (comment: ThreadView['comments'][number]) => comment.author.id ==
 				<UButton type="submit" label="Comment" size="sm" :disabled="!draft.body.trim()" />
 			</div>
 		</form>
+
+		<template v-if="suggestions.length">
+			<div class="flex items-center gap-1">
+				<h3 class="flex-1 text-xs font-semibold text-muted">
+					Suggestions
+				</h3>
+				<template v-if="canReview">
+					<UButton label="Accept all" icon="i-lucide-check-check" size="xs" color="neutral" variant="ghost" @click="review(true)" />
+					<UButton label="Reject all" icon="i-lucide-x" size="xs" color="neutral" variant="ghost" @click="review(false)" />
+				</template>
+			</div>
+			<div
+				v-for="s in suggestions"
+				:key="s.id"
+				:data-suggestion="s.id"
+				class="flex flex-col gap-2 rounded-md border border-l-4 border-default p-3 text-sm"
+				:style="{ borderLeftColor: colorOf(s.by) }"
+				@click="focusSuggestion(s.id)"
+			>
+				<div class="flex items-baseline gap-2">
+					<span class="font-medium">{{ s.name }}</span>
+					<span class="flex-1 text-xs text-muted">{{ when(s.at) }}</span>
+				</div>
+				<p class="break-words text-xs">
+					<template v-if="s.deleted">
+						Delete <del class="text-error">“{{ s.deleted }}”</del>
+					</template>
+					<template v-if="s.inserted">
+						{{ s.deleted ? ' and insert' : 'Insert' }} <ins class="text-success">“{{ s.inserted }}”</ins>
+					</template>
+				</p>
+				<div v-for="c in threadOf(s.id)?.comments ?? []" :key="c.id" class="flex flex-col gap-1">
+					<div class="flex items-baseline gap-2">
+						<span class="font-medium">{{ c.author.name }}</span>
+						<span class="text-xs text-muted">{{ when(c.createdAt) }}</span>
+					</div>
+					<p class="whitespace-pre-wrap break-words">
+						{{ c.body }}
+					</p>
+				</div>
+				<form v-if="canComment" class="flex flex-col gap-2" @submit.prevent="replyToSuggestion(s.id)" @click.stop>
+					<UTextarea v-model="suggestionReplies[s.id]" autoresize :rows="1" placeholder="Reply" aria-label="Reply to suggestion" />
+				</form>
+				<div class="flex justify-end gap-1">
+					<UButton
+						v-if="canComment && suggestionReplies[s.id]?.trim()"
+						label="Reply"
+						size="xs"
+						@click.stop="replyToSuggestion(s.id)"
+					/>
+					<template v-if="canReview">
+						<UButton label="Accept" icon="i-lucide-check" size="xs" color="success" variant="soft" @click.stop="review(true, s.id)" />
+						<UButton label="Reject" icon="i-lucide-x" size="xs" color="error" variant="soft" @click.stop="review(false, s.id)" />
+					</template>
+					<UButton
+						v-else-if="s.by === me.id"
+						label="Withdraw"
+						icon="i-lucide-undo-2"
+						size="xs"
+						color="neutral"
+						variant="soft"
+						@click.stop="review(false, s.id)"
+					/>
+				</div>
+			</div>
+		</template>
 
 		<p v-if="!threads.length && !draft" class="text-sm text-muted">
 			No comments{{ showResolved ? '' : ' open' }}.
