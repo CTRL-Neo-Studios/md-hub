@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { MembersView, WorkspaceRole } from '#layers/drive/shared/utils/drive'
+import type { MembersView, WorkspacePolicies, WorkspaceRole } from '#layers/drive/shared/utils/drive'
 import { DriveConfirmModal } from '#components'
 import { useAuthSession } from '~/composables/core/useAuthSession'
 
@@ -13,10 +13,11 @@ const { data: people, refresh } = useFetch<MembersView>(() => `${base.value}/mem
 const confirmModal = useOverlay().create(DriveConfirmModal)
 const toast = useToast()
 
-// Admins cannot hand out ownership; only owners can.
+// Admins cannot hand out ownership; only owners can. New guests need their policy on.
 const roleItems = computed(() => workspaceRoles
 	.filter(r => r !== 'owner' || myRole.value === 'owner')
 	.map(value => ({ label: workspaceRoleLabels[value], value })))
+const addRoleItems = computed(() => roleItems.value.filter(r => r.value !== 'guest' || workspace.data.value?.policies.externalGuests))
 
 const email = ref('')
 const role = ref<WorkspaceRole>('member')
@@ -49,6 +50,15 @@ async function remove(userId: string, name: string) {
 async function cancelInvite(id: string) {
 	await call(`/invites/${id}`, { method: 'DELETE' })
 	await refresh()
+}
+
+const policyItems: { key: keyof WorkspacePolicies, label: string, description: string }[] = [
+	{ key: 'guestLinks', label: 'Share links', description: 'Owners of a file or folder can share it with anyone who has the link. Turning this off stops every link.' },
+	{ key: 'anonymousEdit', label: 'Edit without an account', description: 'Links that allow commenting or editing also work for people who are not signed in. When off, they can only view.' },
+	{ key: 'externalGuests', label: 'Guests', description: 'People can be added by email as guests: they see only what is shared with them, and not the member list.' },
+]
+async function setPolicy(key: keyof WorkspacePolicies, value: boolean) {
+	if (await call('', { method: 'PATCH', body: { policies: { [key]: value } } })) await workspace.refresh()
 }
 
 const name = ref(workspace.data.value?.name ?? '')
@@ -84,7 +94,7 @@ async function destroy() {
 				<UPageCard v-if="myRole !== 'guest'" title="Members" :description="`People in ${workspace.data.value?.name}.`" variant="subtle">
 					<form v-if="isAdmin" class="flex gap-2" @submit.prevent="add">
 						<UInput v-model="email" type="email" placeholder="Email address" class="flex-1" />
-						<USelect v-model="role" :items="roleItems" value-key="value" class="w-32" />
+						<USelect v-model="role" :items="addRoleItems" value-key="value" class="w-32" />
 						<UButton type="submit" label="Add" :disabled="!email" />
 					</form>
 					<div v-for="m in people?.members" :key="m.userId" class="flex items-center gap-3">
@@ -130,6 +140,17 @@ async function destroy() {
 					<div v-if="myRole === 'owner'">
 						<UButton label="Delete workspace" icon="i-lucide-trash-2" color="error" variant="soft" @click="destroy" />
 					</div>
+				</UPageCard>
+
+				<UPageCard v-if="isAdmin" title="Sharing outside the workspace" description="All off unless turned on here." variant="subtle">
+					<USwitch
+						v-for="p in policyItems"
+						:key="p.key"
+						:model-value="!!workspace.data.value?.policies[p.key]"
+						:label="p.label"
+						:description="p.description"
+						@update:model-value="setPolicy(p.key, $event)"
+					/>
 				</UPageCard>
 			</div>
 		</template>

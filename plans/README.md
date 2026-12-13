@@ -110,14 +110,16 @@ Measured on a 200 KB note with 20,000 edits of history and 50 pending suggestion
 |---|---|
 | Node roles, low to high | `viewer`, `commenter`, `editor`, `owner` |
 | Workspace roles | `owner`, `admin`, `member`, `guest` |
-| Caller | `DriveAccess` (`user`, `workspace`, `membership`); phase 4 adds link guests, phase 9 API tokens |
-| API | `/api/v1/workspaces/<slug>/…` (members, invites, nodes, files, trash, shared), `/api/v1/admin/workspaces` |
-| Access check | `requireDriveAccess(event)` → `DriveAccess`, `nodeChain(access, nodeId)`, `requireNodeRole(access, nodeId, minRole)` (layers/drive/server/utils/access.ts) |
+| Caller | `Caller` (`workspace`, optional `user`, `membership`, `link`) reads; `DriveAccess` (a member: `user` and `membership` set) changes the drive. Phase 9 adds API tokens |
+| API | `/api/v1/workspaces/<slug>/…` (members, invites, nodes, links, files, trash, shared), `/api/v1/links/<token>/…` (nodes, files), `/api/v1/guest`, `/api/v1/admin/workspaces`; comments at `…/nodes/<id>/threads` and `…/nodes/<id>/comments` under both prefixes |
+| Comment anchor (notes) | `{ start, end }`: Yjs relative positions as JSON (layers/md/shared/anchors.ts) |
+| Access check | `requireDriveAccess(event)` → `DriveAccess`, `requireLinkAccess(event)` → `Caller`, `resolveLink(token, user?)`, `nodeChain(caller, nodeId)`, `requireNodeRole(caller, nodeId, minRole)` (layers/drive/server/utils/access.ts, http.ts) |
+| Room tokens | `session` for members; a share link's token otherwise |
 | Room name | `<workspaceId>/<nodeId>` |
 | Yjs types in a note's room | `doc.getText('content')`, `doc.getMap('suggestions')` |
 | Current content in S3 | `ws/<workspaceId>/n/<nodeId>` |
 | Version in S3 | `ws/<workspaceId>/n/<nodeId>/v/<versionId>` |
-| Routes | `/w/<workspace>` and `/w/<workspace>/f/<folderId>` browser, `/w/<workspace>/n/<nodeId>` editor, `/s/<token>` share link, `/p/<workspace>/<slug>` published |
+| Routes | `/w/<workspace>` and `/w/<workspace>/f/<folderId>` browser, `/w/<workspace>/n/<nodeId>` editor, `/s/<token>` and `/s/<token>/<folderId>` share link, `/s/<token>/n/<nodeId>` note through a link, `/p/<workspace>/<slug>` published |
 
 ## Stack facts checked on 2026-12-11
 

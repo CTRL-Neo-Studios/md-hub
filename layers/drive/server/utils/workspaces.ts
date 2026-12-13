@@ -1,8 +1,8 @@
 import { and, asc, count, eq, sql } from 'drizzle-orm'
 import { db, schema } from '@nuxthub/db'
 import type { User } from '#shared/types/db'
-import { workspaceSlugPattern, type WorkspaceLimits, type WorkspaceRole } from '../../shared/utils/drive'
-import { driveError, isUniqueViolation, isWorkspaceAdmin, type DriveAccess } from './access'
+import { workspaceSlugPattern, type WorkspaceLimits, type WorkspacePolicies, type WorkspaceRole } from '../../shared/utils/drive'
+import { accessChanged, driveError, isUniqueViolation, isWorkspaceAdmin, type DriveAccess } from './access'
 import { useBlob } from './blob'
 
 const requireAdmin = (a: DriveAccess) => {
@@ -52,6 +52,15 @@ export async function renameWorkspace(a: DriveAccess, name: string) {
 	return workspace!
 }
 
+/** Turns policies on or off; the ones not named keep their value. Open rooms re-check access. */
+export async function setWorkspacePolicies(a: DriveAccess, policies: WorkspacePolicies) {
+	requireAdmin(a)
+	const [workspace] = await db.update(schema.workspace).set({ policies: sql`${schema.workspace.policies} || ${JSON.stringify(policies)}::jsonb` })
+		.where(eq(schema.workspace.id, a.workspace.id)).returning()
+	await accessChanged(a.workspace.id)
+	return workspace!
+}
+
 /** Deletes the workspace's rows, then every stored file under its prefix. Owners only. */
 export async function deleteWorkspace(a: DriveAccess) {
 	if (a.membership.role !== 'owner') throw driveError(403, 'Only workspace owners can delete it')
@@ -63,6 +72,7 @@ export async function deleteWorkspace(a: DriveAccess) {
 		if (page.blobs.length) await blob.del(page.blobs.map(b => b.pathname))
 		cursor = page.hasMore ? page.cursor : undefined
 	} while (cursor)
+	await accessChanged(a.workspace.id)
 }
 
 // --- members -------------------------------------------------------------------------------------
@@ -84,10 +94,11 @@ export async function listMembers(a: DriveAccess) {
 	return { members, invites }
 }
 
-/** Only owners hand out or take away ownership; admins manage everyone else. */
+/** Only owners hand out or take away ownership; admins manage everyone else. Guests need the `externalGuests` policy. */
 function requireCanAssign(a: DriveAccess, role: WorkspaceRole) {
 	requireAdmin(a)
 	if (role === 'owner' && a.membership.role !== 'owner') throw driveError(403, 'Only owners can make owners')
+	if (role === 'guest' && !a.workspace.policies.externalGuests) throw driveError(403, 'Guests are off in this workspace')
 }
 
 async function requireMemberRoom(workspaceId: string, limits: WorkspaceLimits) {
@@ -141,6 +152,7 @@ export async function changeMemberRole(a: DriveAccess, userId: string, role: Wor
 	}
 	await db.update(schema.membership).set({ role })
 		.where(and(eq(schema.membership.workspaceId, a.workspace.id), eq(schema.membership.userId, userId)))
+	await accessChanged(a.workspace.id)
 }
 
 /** Removes a member (or lets one leave), with their grants in this workspace. */
@@ -157,6 +169,7 @@ export async function removeMember(a: DriveAccess, userId: string) {
 		await tx.delete(schema.membership)
 			.where(and(eq(schema.membership.workspaceId, a.workspace.id), eq(schema.membership.userId, userId)))
 	})
+	await accessChanged(a.workspace.id)
 }
 
 export async function cancelInvite(a: DriveAccess, inviteId: string) {

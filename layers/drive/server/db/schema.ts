@@ -1,4 +1,4 @@
-import { bigint, boolean, index, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { bigint, boolean, customType, index, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { relations, sql } from "drizzle-orm";
 import { user } from "../../../../server/db/schema";
 import type { WorkspaceLimits, WorkspacePolicies } from "../../shared/utils/drive";
@@ -73,6 +73,67 @@ export const grant = pgTable("grant", {
 	uniqueIndex("grant_all_members").on(t.nodeId).where(sql`"subjectType" = 'all_members'`),
 	index().on(t.userId),
 ]);
+
+/** "Anyone with the link": the link's role on its node and everything below it. Only a hash of the token is kept. */
+export const linkShare = pgTable("link_share", {
+	id: uuid().primaryKey().defaultRandom(),
+	nodeId: uuid().notNull().references(() => node.id, { onDelete: "cascade" }),
+	tokenHash: text().notNull().unique(),
+	role: text({ enum: ["viewer", "commenter", "editor"] }).notNull(),
+	expiresAt: timestamp({ withTimezone: true }),
+	createdBy: text().references(() => user.id, { onDelete: "set null", onUpdate: "cascade" }),
+	revokedAt: timestamp({ withTimezone: true }),
+	createdAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+}, t => [
+	index().on(t.nodeId),
+]);
+
+/** Who wrote a comment: an account, or a visitor without one (their id and name come from their session). */
+const author = {
+	authorKind: text({ enum: ["user", "guest"] }).notNull(),
+	authorId: text().notNull(),
+	authorName: text().notNull(),
+}
+
+/** A comment thread on a node. `anchor` is the app's own JSON (for notes: two Yjs relative positions). */
+export const commentThread = pgTable("comment_thread", {
+	id: uuid().primaryKey().defaultRandom(),
+	nodeId: uuid().notNull().references(() => node.id, { onDelete: "cascade" }),
+	anchor: jsonb().notNull(),
+	/** The anchored text when the thread was started, shown once that text is gone. */
+	quote: text().notNull(),
+	...author,
+	resolvedAt: timestamp({ withTimezone: true }),
+	/** Display name of whoever resolved it. */
+	resolvedBy: text(),
+	...timestamps,
+}, t => [
+	index().on(t.nodeId),
+]);
+
+export const comment = pgTable("comment", {
+	id: uuid().primaryKey().defaultRandom(),
+	threadId: uuid().notNull().references(() => commentThread.id, { onDelete: "cascade" }),
+	...author,
+	body: text().notNull(),
+	editedAt: timestamp({ withTimezone: true }),
+	deletedAt: timestamp({ withTimezone: true }),
+	createdAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+}, t => [
+	index().on(t.threadId),
+]);
+
+const bytea = customType<{ data: Uint8Array, driverData: Uint8Array }>({ dataType: () => "bytea" });
+
+/**
+ * The Yjs state of a node's room, rewritten whole on each save.
+ * shortcut: full-state rewrite per save; switch to an update log if notes reach megabytes.
+ */
+export const roomState = pgTable("room_state", {
+	nodeId: uuid().primaryKey().references(() => node.id, { onDelete: "cascade" }),
+	state: bytea().notNull(),
+	updatedAt: timestamp({ withTimezone: true }).defaultNow().$onUpdate(() => new Date()).notNull(),
+});
 
 export const workspaceRelations = relations(workspace, ({ many }) => ({
 	memberships: many(membership),

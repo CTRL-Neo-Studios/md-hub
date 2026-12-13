@@ -7,6 +7,21 @@ export type WorkspaceRole = typeof workspaceRoles[number]
 
 /** All off by default; phases 4 and 7 use them. */
 export type WorkspacePolicies = { guestLinks?: boolean, anonymousEdit?: boolean, publish?: boolean, externalGuests?: boolean }
+
+/** Roles a share link can give. */
+export const linkRoles = ['viewer', 'commenter', 'editor'] as const
+export type LinkRole = typeof linkRoles[number]
+
+/** Colours people show in, in an open note. */
+export const personColors = ['#e5484d', '#f76b15', '#ffc53d', '#30a46c', '#12a594', '#0090ff', '#6e56cf', '#d6409f'] as const
+export const colorOf = (id: string) => personColors[[...id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 0) % personColors.length]!
+
+/** Who a visitor without an account is, kept in their session cookie. */
+export type GuestIdentity = { id: string, name: string, color: string }
+
+/** A share link as its node's owners see it. The token itself is shown only once, when the link is created. */
+export type LinkView = { id: string, role: LinkRole, expiresAt: string | null, createdAt: string, createdBy: string | null }
+
 /** Set by the instance admin. Missing or null means unlimited. */
 export type WorkspaceLimits = { storageBytes?: number | null, members?: number | null }
 
@@ -42,6 +57,24 @@ export type WorkspaceView = {
 	storageBytes: number
 	myRole: WorkspaceRole
 }
+
+/** Who wrote a comment: an account (`user`) or a visitor without one (`guest`). */
+export type CommentAuthor = { kind: 'user' | 'guest', id: string, name: string }
+export type CommentView = { id: string, author: CommentAuthor, body: string, createdAt: string, editedAt: string | null }
+/** A comment thread as the API returns it, its comments oldest first. `anchor` is the app's own JSON. */
+export type ThreadView = {
+	id: string
+	anchor: unknown
+	quote: string
+	author: CommentAuthor
+	resolvedAt: string | null
+	resolvedBy: string | null
+	createdAt: string
+	comments: CommentView[]
+}
+
+/** What opening a share link shows: the shared node and the workspace it is in. */
+export type SharedView = { workspaceName: string, node: DriveItem & { workspaceId: string } }
 
 export type MembersView = {
 	members: { userId: string, username: string, email: string, avatarUrl: string | null, role: WorkspaceRole }[]

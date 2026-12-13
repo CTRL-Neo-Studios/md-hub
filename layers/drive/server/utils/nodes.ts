@@ -1,9 +1,10 @@
+import { createError } from 'nuxt/server'
 import { and, asc, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm'
 import { db, schema } from '@nuxthub/db'
 import { hasNodeRole, type NodeRole } from '../../shared/utils/drive'
 import {
-	driveError, isUniqueViolation, isWorkspaceAdmin, nodeBlobKey, nodeChain, requireDestination, requireNodeRole,
-	grantsForSql, rowsOf, withRoles, type DriveAccess,
+	accessChanged, baseRank, driveError, grantsForSql, isUniqueViolation, isWorkspaceAdmin, nodeBlobKey, nodeChain, ownRankSql,
+	requireDestination, requireNodeRole, roleOfRank, rowsOf, withRoles, type Caller, type DriveAccess,
 } from './access'
 import { useBlob } from './blob'
 
@@ -17,7 +18,7 @@ export function checkNodeName(name: string) {
 }
 
 /** Children of a folder (or of the root), folders first, with the caller's role on each; only those the caller can see. */
-export async function listDriveChildren(a: DriveAccess, parentId: string | null) {
+export async function listDriveChildren(a: Caller, parentId: string | null) {
 	const inherited = parentId ? (await requireNodeRole(a, parentId, 'viewer')).role : null
 	const children = await db.select().from(schema.node)
 		.where(and(
@@ -30,7 +31,7 @@ export async function listDriveChildren(a: DriveAccess, parentId: string | null)
 }
 
 /** The node with the caller's role, and the ancestors the caller can see (root first). */
-export async function getDriveNode(a: DriveAccess, nodeId: string) {
+export async function getDriveNode(a: Caller, nodeId: string) {
 	const { role, chain } = await requireNodeRole(a, nodeId, 'viewer')
 	const [node] = await db.select().from(schema.node).where(eq(schema.node.id, nodeId))
 	// Access only widens downwards, so the visible ancestors are an unbroken run just above the node.
@@ -70,6 +71,11 @@ export async function reserveStorage(workspaceId: string, bytes: number) {
 	if (!rows.length) throw driveError(413, 'Storage limit reached')
 }
 
+/** Browsers often send no type for `.md` files. */
+const typeOf = (name: string, type?: string) =>
+	type && type !== 'application/octet-stream' ? type : /\.(md|markdown)$/i.test(name) ? 'text/markdown' : 'application/octet-stream'
+
+/** Creates a file node with these bytes; an empty `data` makes a new empty file of that type (a new note). */
 export async function uploadDriveFile(a: DriveAccess, parentId: string | null, file: { name: string, type?: string, data: Uint8Array }) {
 	await requireDestination(a, parentId)
 	const name = checkNodeName(file.name)
@@ -77,7 +83,7 @@ export async function uploadDriveFile(a: DriveAccess, parentId: string | null, f
 	await reserveStorage(a.workspace.id, size)
 	let node
 	try {
-		node = await insertNode(a, { parentId, kind: 'file', name, mimeType: file.type || 'application/octet-stream', size })
+		node = await insertNode(a, { parentId, kind: 'file', name, mimeType: typeOf(name, file.type), size })
 	} catch (error) {
 		await reserveStorage(a.workspace.id, -size)
 		throw error
@@ -92,11 +98,42 @@ export async function uploadDriveFile(a: DriveAccess, parentId: string | null, f
 	return node
 }
 
+/**
+ * Replaces a file's bytes from the server side (an app saving its document), with no caller to check.
+ * The workspace's storage use follows the new size even past its limit: an edit already made cannot be refused.
+ */
+export async function writeDriveFile(node: { id: string, workspaceId: string, size: number, mimeType: string | null }, data: Uint8Array) {
+	await useBlob().put(nodeBlobKey(node.workspaceId, node.id), data, { contentType: node.mimeType ?? 'application/octet-stream' })
+	await db.update(schema.node).set({ size: data.byteLength }).where(eq(schema.node.id, node.id))
+	await db.update(schema.workspace)
+		.set({ storageBytes: sql`${schema.workspace.storageBytes} + ${data.byteLength - node.size}` })
+		.where(eq(schema.workspace.id, node.workspaceId))
+}
+
 /** The file node and its blob key, for a caller who can view it. */
-export async function requireDriveFile(a: DriveAccess, nodeId: string) {
+export async function requireDriveFile(a: Caller, nodeId: string) {
 	const { node } = await requireNodeRole(a, nodeId, 'viewer')
 	if (node.kind !== 'file') throw driveError(400, 'Not a file')
 	return { node, key: nodeBlobKey(a.workspace.id, node.id) }
+}
+
+// Raster images may show inline; everything else downloads, so uploaded HTML or SVG never runs on this origin.
+const inlineTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'])
+
+/** The file's bytes as a response, for a caller who can view it. */
+export async function driveFileResponse(a: Caller, nodeId: string) {
+	const { node, key } = await requireDriveFile(a, nodeId)
+	const bytes = await useBlob().get(key)
+	if (!bytes) throw createError({ statusCode: 404, statusMessage: 'File content is missing' })
+	const type = node.mimeType ?? 'application/octet-stream'
+	return new Response(bytes, {
+		headers: {
+			'content-type': type,
+			'content-disposition': `${inlineTypes.has(type) ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(node.name)}`,
+			'x-content-type-options': 'nosniff',
+			'cache-control': 'private, no-store',
+		},
+	})
 }
 
 export async function renameDriveNode(a: DriveAccess, nodeId: string, name: string) {
@@ -115,18 +152,22 @@ export async function moveDriveNode(a: DriveAccess, nodeId: string, parentId: st
 	await requireNodeRole(a, nodeId, 'editor')
 	const { chain } = await requireDestination(a, parentId)
 	if (chain.some(l => l.id === nodeId)) throw driveError(400, 'Cannot move a folder into itself')
+	let node
 	try {
-		const [node] = await db.update(schema.node).set({ parentId }).where(eq(schema.node.id, nodeId)).returning()
-		return node!
+		[node] = await db.update(schema.node).set({ parentId }).where(eq(schema.node.id, nodeId)).returning()
 	} catch (error) {
 		if (isUniqueViolation(error)) throw nameTaken()
 		throw error
 	}
+	// What the node inherits changes with its folder.
+	await accessChanged(a.workspace.id)
+	return node!
 }
 
 export async function trashDriveNode(a: DriveAccess, nodeId: string) {
 	await requireNodeRole(a, nodeId, 'editor')
 	await db.update(schema.node).set({ trashedAt: new Date() }).where(eq(schema.node.id, nodeId))
+	await accessChanged(a.workspace.id)
 }
 
 export async function restoreDriveNode(a: DriveAccess, nodeId: string) {
@@ -166,6 +207,24 @@ export async function deleteDriveNode(a: DriveAccess, nodeId: string) {
 	await reserveStorage(a.workspace.id, -files.reduce((sum, f) => sum + Number(f.size), 0))
 	// Bytes go last: if this fails, what is left is unreachable storage, never a file that lost its content.
 	if (files.length) await useBlob().del(files.map(f => nodeBlobKey(a.workspace.id, f.id)))
+	await accessChanged(a.workspace.id)
+}
+
+/** Files of a type (`text/markdown`) or family (`image/`) anywhere in the workspace that the caller can see. */
+export async function listDriveFiles(a: Caller, mimeType: string) {
+	const rows = rowsOf<{ id: string, parentId: string | null, name: string, mimeType: string, rank: number }>(await db.execute(sql`
+		with recursive tree as (
+			select n."id", n."parentId", n."name", n."kind", n."mimeType", greatest(${baseRank(a)}::int, ${ownRankSql(a, sql`n."id"`)}) as rank
+			from "node" n where n."workspaceId" = ${a.workspace.id} and n."parentId" is null and n."trashedAt" is null
+			union all
+			select c."id", c."parentId", c."name", c."kind", c."mimeType", greatest(t.rank, ${ownRankSql(a, sql`c."id"`)})
+			from "node" c join tree t on c."parentId" = t."id" where c."trashedAt" is null
+		)
+		select "id", "parentId", "name", "mimeType", rank from tree
+		where rank > 0 and "kind" = 'file' and "mimeType" like ${`${mimeType.replace(/[%_\\]/g, '\\$&')}%`}
+		order by "name"
+	`))
+	return rows.map(({ rank, ...file }) => ({ ...file, myRole: roleOfRank(Number(rank))! }))
 }
 
 /** Nodes granted to the caller directly whose folder the caller cannot open: otherwise they would be unreachable. */

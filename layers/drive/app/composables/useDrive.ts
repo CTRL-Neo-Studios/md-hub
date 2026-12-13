@@ -21,5 +21,11 @@ export function useDrive() {
 	}
 
 	const myRole = computed(() => workspace.data.value?.myRole)
-	return { slug, base, workspace, myRole, call }
+	const open: Record<string, string> = useAppConfig().drive.open
+	/** The page an app registered for this file's type (app.config `drive.open`), if any. */
+	const openPath = (node: { id: string, kind: string, mimeType: string | null }) => {
+		const page = node.kind === 'file' && node.mimeType ? open[node.mimeType] : undefined
+		return page?.replace('{workspace}', slug.value).replace('{node}', node.id)
+	}
+	return { slug, base, workspace, myRole, call, openPath }
 }

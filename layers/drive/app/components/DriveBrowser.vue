@@ -3,7 +3,7 @@ import type { DriveItem } from '#layers/drive/shared/utils/drive'
 import { DriveNameModal } from '#components'
 
 const props = defineProps<{ folderId: string | null }>()
-const { slug, base, myRole, call } = useDrive()
+const { slug, base, myRole, call, openPath } = useDrive()
 
 const { data: nodes, status, refresh } = useFetch<DriveItem[]>(() => `${base.value}/nodes`, {
 	query: computed(() => (props.folderId ? { parent: props.folderId } : {})),
@@ -19,11 +19,28 @@ const breadcrumb = computed(() => [
 ])
 
 const actions = useDriveActions(refresh)
-const newFolderModal = useOverlay().create(DriveNameModal)
+const nameModal = useOverlay().create(DriveNameModal)
 async function newFolder() {
-	const name = await newFolderModal.open({ title: 'New folder', action: 'Create', placeholder: 'Folder name' }).result
+	const name = await nameModal.open({ title: 'New folder', action: 'Create', placeholder: 'Folder name' }).result
 	if (name && await call('/nodes', { method: 'POST', body: { parentId: props.folderId, name } })) await refresh()
 }
+
+// Empty files of the types apps registered (app.config `drive.create`), opened right away.
+const { drive } = useAppConfig()
+async function create(kind: { label: string, mimeType: string, extension: string }) {
+	const name = await nameModal.open({ title: kind.label, action: 'Create', placeholder: 'Name' }).result
+	if (!name) return
+	const form = new FormData()
+	form.append('files', new File([], name.endsWith(kind.extension) ? name : `${name}${kind.extension}`, { type: kind.mimeType }))
+	const created = await call<DriveItem[]>('/files', { method: 'POST', body: form, query: props.folderId ? { parent: props.folderId } : {} })
+	const page = created && openPath(created[0]!)
+	if (page) await navigateTo(page)
+	else await refresh()
+}
+const newItems = computed(() => [[
+	{ label: 'Folder', icon: 'i-lucide-folder-plus', onSelect: newFolder },
+	...drive.create.map(kind => ({ label: kind.label, icon: kind.icon, onSelect: () => create(kind) })),
+]])
 
 const picker = ref<HTMLInputElement>()
 const uploading = ref(false)
@@ -52,7 +69,9 @@ async function upload(event: Event) {
 				</template>
 				<template #right>
 					<template v-if="canAdd">
-						<UButton label="New folder" icon="i-lucide-folder-plus" color="neutral" variant="outline" @click="newFolder" />
+						<UDropdownMenu :items="newItems">
+							<UButton label="New" icon="i-lucide-plus" color="neutral" variant="outline" trailing-icon="i-lucide-chevron-down" />
+						</UDropdownMenu>
 						<UButton label="Upload" icon="i-lucide-upload" :loading="uploading" @click="picker?.click()" />
 						<input ref="picker" type="file" multiple hidden @change="upload">
 					</template>

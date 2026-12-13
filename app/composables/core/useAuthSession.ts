@@ -16,15 +16,20 @@ export function useAuthSession() {
 	// The cookie only stores id/role/emailVerified; other fields will be undefined on the client.
 	const userState = useState<User | null | undefined>('auth.user', () => null)
 	const requestFetch = useRequestFetch()
-	const requestHeaders = import.meta.server ? useRequestHeaders() : undefined;
+	// Only the cookie: forwarding the page's `accept: text/html` made a failed call render a whole error page on the
+	// server, which ran this again, about 40 times per anonymous page view.
+	const requestHeaders = import.meta.server ? useRequestHeaders(['cookie']) : undefined;
 
 	async function refresh() {
 		await fetch();
-		userState.value = await requestFetch<User | undefined>('/api/v1/users/me', {
-			method: 'get',
-			headers: requestHeaders,
-			retry: false,
-		}).catch(() => null)
+		// Without a session there is no profile to load.
+		userState.value = loggedIn.value
+			? await requestFetch<User | undefined>('/api/v1/users/me', {
+				method: 'get',
+				headers: requestHeaders,
+				retry: false,
+			}).catch(() => null)
+			: null
 		if (import.meta.dev)
 			console.debug('watch user', unref(userState))
 	}

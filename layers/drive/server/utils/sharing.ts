@@ -1,7 +1,8 @@
-import { and, asc, eq } from 'drizzle-orm'
+import { randomBytes } from 'node:crypto'
+import { and, asc, eq, isNull } from 'drizzle-orm'
 import { db, schema } from '@nuxthub/db'
-import type { NodeRole } from '../../shared/utils/drive'
-import { driveError, requireNodeRole, type DriveAccess } from './access'
+import type { LinkRole, LinkView, NodeRole } from '../../shared/utils/drive'
+import { accessChanged, driveError, hashLinkToken, requireNodeRole, type DriveAccess } from './access'
 
 /** Grants set on this node itself (access inherited from folders above is not listed). Needs owner. */
 export async function listGrants(a: DriveAccess, nodeId: string) {
@@ -27,7 +28,7 @@ export async function setGrant(a: DriveAccess, nodeId: string, input: { subjectT
 			.where(and(eq(schema.membership.workspaceId, a.workspace.id), eq(schema.membership.userId, userId)))
 		if (!member) throw driveError(400, 'Not a member of this workspace')
 	}
-	return db.transaction(async (tx) => {
+	const grant = await db.transaction(async (tx) => {
 		const match = and(
 			eq(schema.grant.nodeId, nodeId),
 			eq(schema.grant.subjectType, input.subjectType),
@@ -40,10 +41,51 @@ export async function setGrant(a: DriveAccess, nodeId: string, input: { subjectT
 			.returning()
 		return created!
 	})
+	await accessChanged(a.workspace.id)
+	return grant
 }
 
 export async function removeGrant(a: DriveAccess, nodeId: string, grantId: string) {
 	await requireNodeRole(a, nodeId, 'owner')
 	const rows = await db.delete(schema.grant).where(and(eq(schema.grant.id, grantId), eq(schema.grant.nodeId, nodeId))).returning()
 	if (!rows.length) throw driveError(404, 'No such grant')
+	await accessChanged(a.workspace.id)
+}
+
+// --- share links ---------------------------------------------------------------------------------
+
+/** Links on this node that are not revoked (expired ones included, so they can be revoked too). Needs owner. */
+export async function listLinks(a: DriveAccess, nodeId: string): Promise<LinkView[]> {
+	await requireNodeRole(a, nodeId, 'owner')
+	const rows = await db.select({
+		id: schema.linkShare.id, role: schema.linkShare.role, expiresAt: schema.linkShare.expiresAt,
+		createdAt: schema.linkShare.createdAt, createdBy: schema.user.username,
+	})
+		.from(schema.linkShare)
+		.leftJoin(schema.user, eq(schema.user.id, schema.linkShare.createdBy))
+		.where(and(eq(schema.linkShare.nodeId, nodeId), isNull(schema.linkShare.revokedAt)))
+		.orderBy(asc(schema.linkShare.createdAt))
+	return rows.map(l => ({ ...l, expiresAt: l.expiresAt?.toISOString() ?? null, createdAt: l.createdAt.toISOString() }))
+}
+
+/** A new link; the token is returned only here. Needs owner, and share links on in the workspace. */
+export async function createLink(a: DriveAccess, nodeId: string, input: { role: LinkRole, expiresAt?: Date | null }) {
+	await requireNodeRole(a, nodeId, 'owner')
+	if (!a.workspace.policies.guestLinks) throw driveError(403, 'Share links are off in this workspace')
+	if (input.expiresAt && input.expiresAt <= new Date()) throw driveError(400, 'The expiry must be in the future')
+	const token = randomBytes(32).toString('base64url')
+	const [link] = await db.insert(schema.linkShare)
+		.values({ nodeId, tokenHash: hashLinkToken(token), role: input.role, expiresAt: input.expiresAt ?? null, createdBy: a.user.id })
+		.returning()
+	return { id: link!.id, role: link!.role, expiresAt: link!.expiresAt, token }
+}
+
+/** The link stops working, and open sessions through it end. Needs owner. */
+export async function revokeLink(a: DriveAccess, nodeId: string, linkId: string) {
+	await requireNodeRole(a, nodeId, 'owner')
+	const rows = await db.update(schema.linkShare).set({ revokedAt: new Date() })
+		.where(and(eq(schema.linkShare.id, linkId), eq(schema.linkShare.nodeId, nodeId), isNull(schema.linkShare.revokedAt)))
+		.returning({ id: schema.linkShare.id })
+	if (!rows.length) throw driveError(404, 'No such link')
+	await accessChanged(a.workspace.id)
 }

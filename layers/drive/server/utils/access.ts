@@ -1,15 +1,23 @@
-import { createError } from 'nuxt/server'
-import { and, eq, sql } from 'drizzle-orm'
+import { createHash } from 'node:crypto'
+import { createError, useServerHooks } from 'nuxt/server'
+import { and, eq, gt, isNull, or, sql, type SQL } from 'drizzle-orm'
 import { db, schema } from '@nuxthub/db'
 import type { User } from '#shared/types/db'
-import { nodeRoles, type NodeRole } from '../../shared/utils/drive'
+import { nodeRoles, type LinkRole, type NodeRole } from '../../shared/utils/drive'
 
 export type Workspace = typeof schema.workspace.$inferSelect
 export type Membership = typeof schema.membership.$inferSelect
 export type DriveNode = typeof schema.node.$inferSelect
 
-/** Who is asking, in which workspace. Phase 4 adds link guests, phase 9 API tokens. */
-export type DriveAccess = { user: User, workspace: Workspace, membership: Membership }
+/** A share link the caller came through: `role` on `nodeId` and below, already capped by the workspace's policies. */
+export type LinkScope = { id: string, nodeId: string, role: LinkRole }
+/**
+ * Who is asking, in which workspace: a member, someone holding a share link (signed in or not), or both.
+ * Reading goes through this; changing the drive needs a member (`DriveAccess`). Phase 9 adds API tokens.
+ */
+export type Caller = { workspace: Workspace, user?: User, membership?: Membership, link?: LinkScope }
+/** A member of the workspace. */
+export type DriveAccess = Caller & { user: User, membership: Membership }
 
 /** One node of a chain from the workspace root down to the node asked about. */
 export type ChainLink = Pick<DriveNode, 'id' | 'parentId' | 'name' | 'kind' | 'mimeType' | 'size'> & {
@@ -22,6 +30,8 @@ export const driveError = (statusCode: 400 | 403 | 404 | 409 | 413, statusMessag
 // Nodes the caller cannot see answer exactly like nodes that do not exist.
 export const notFound = () => driveError(404, 'Not found')
 
+const rankOf = (role: NodeRole) => nodeRoles.indexOf(role) + 1
+
 /** postgres-js returns rows as an array, PGlite as `{ rows }`. */
 export const rowsOf = <T>(result: unknown) => (Array.isArray(result) ? result : (result as { rows: T[] }).rows) as T[]
 
@@ -31,26 +41,69 @@ export const isUniqueViolation = (error: unknown) => {
 	return e?.code === '23505' || e?.cause?.code === '23505'
 }
 
-export const isWorkspaceAdmin = (a: DriveAccess) => a.membership.role === 'owner' || a.membership.role === 'admin'
+export const isWorkspaceAdmin = (a: Caller) => a.membership?.role === 'owner' || a.membership?.role === 'admin'
 
-/** The workspace with this slug, if the user is a member of it; 404 otherwise. */
-export async function loadDriveAccess(user: User, slug: string): Promise<DriveAccess> {
+/** The workspace with this slug (or `{ id }`), if the user is a member of it; 404 otherwise. */
+export async function loadDriveAccess(user: User, workspace: string | { id: string }): Promise<DriveAccess> {
 	const [row] = await db.select({ workspace: schema.workspace, membership: schema.membership })
 		.from(schema.workspace)
 		.innerJoin(schema.membership, and(eq(schema.membership.workspaceId, schema.workspace.id), eq(schema.membership.userId, user.id)))
-		.where(eq(schema.workspace.slug, slug))
+		.where(typeof workspace === 'string' ? eq(schema.workspace.slug, workspace) : eq(schema.workspace.id, workspace.id))
 	if (!row) throw notFound()
 	return { user, ...row }
 }
 
-const rankSql = sql`max(case g."role" when 'viewer' then 1 when 'commenter' then 2 when 'editor' then 3 when 'owner' then 4 end)`
-/** Grants that apply to the caller. "All members" excludes guests. */
-export const grantsForSql = (a: DriveAccess) => sql`((g."subjectType" = 'member' and g."userId" = ${a.user.id})${a.membership.role === 'guest' ? sql`` : sql` or g."subjectType" = 'all_members'`})`
-const roleOfRank = (rank: number) => (rank > 0 ? nodeRoles[rank - 1]! : null)
-const baseRank = (a: DriveAccess) => (isWorkspaceAdmin(a) ? nodeRoles.length : 0)
+/** Open rooms of the workspace re-check access: called after anything that can change who may do what in it. */
+export async function accessChanged(workspaceId: string) {
+	await useServerHooks().callHook('drive:access:changed', { workspaceId })
+}
 
-/** The node and its ancestors, root first, with the caller's role on each. Empty if the node is not in this workspace. */
-export async function nodeChain(a: DriveAccess, nodeId: string): Promise<ChainLink[]> {
+const linkTokenPattern = /^[\w-]{43}$/
+export const hashLinkToken = (token: string) => createHash('sha256').update(token).digest('base64url')
+
+/**
+ * The caller a share link makes: whoever holds it, with the link's role on its node and below, plus their own access
+ * if they are a member. Visitors without an account get `viewer` at most unless the workspace allows anonymous editing.
+ * Null when the link is unknown, revoked or expired, or share links are off in its workspace.
+ */
+export async function resolveLink(token: string, user?: User): Promise<Caller | null> {
+	if (!linkTokenPattern.test(token)) return null
+	const [row] = await db.select({ link: schema.linkShare, workspace: schema.workspace })
+		.from(schema.linkShare)
+		.innerJoin(schema.node, eq(schema.node.id, schema.linkShare.nodeId))
+		.innerJoin(schema.workspace, eq(schema.workspace.id, schema.node.workspaceId))
+		.where(and(
+			eq(schema.linkShare.tokenHash, hashLinkToken(token)),
+			isNull(schema.linkShare.revokedAt),
+			or(isNull(schema.linkShare.expiresAt), gt(schema.linkShare.expiresAt, sql`now()`)),
+		))
+	if (!row?.workspace.policies.guestLinks) return null
+	const { link, workspace } = row
+	const [membership] = user
+		? await db.select().from(schema.membership).where(and(eq(schema.membership.workspaceId, workspace.id), eq(schema.membership.userId, user.id)))
+		: []
+	const role = user || workspace.policies.anonymousEdit ? link.role : 'viewer'
+	return { workspace, user, membership, link: { id: link.id, nodeId: link.nodeId, role } }
+}
+
+export const rankSql = sql`max(case g."role" when 'viewer' then 1 when 'commenter' then 2 when 'editor' then 3 when 'owner' then 4 end)`
+/** Grants that apply to the caller. "All members" excludes guests; someone who only holds a link has none. */
+export const grantsForSql = (a: Caller) => !a.membership
+	? sql`false`
+	: sql`((g."subjectType" = 'member' and g."userId" = ${a.membership.userId})${a.membership.role === 'guest' ? sql`` : sql` or g."subjectType" = 'all_members'`})`
+/** The caller's own rank on the node `id` (a column): its grants there, and its link if the link is on that node. */
+export const ownRankSql = (a: Caller, id: SQL) => sql`greatest(
+	coalesce((select ${rankSql} from "grant" g where g."nodeId" = ${id} and ${grantsForSql(a)}), 0),
+	${a.link ? sql`case when ${id} = ${a.link.nodeId} then ${rankOf(a.link.role)}::int else 0 end` : sql`0`}
+)`
+export const roleOfRank = (rank: number) => (rank > 0 ? nodeRoles[rank - 1]! : null)
+export const baseRank = (a: Caller) => (isWorkspaceAdmin(a) ? nodeRoles.length : 0)
+
+/**
+ * The node and its ancestors, root first, with the caller's role on each. Empty if the node is not in this workspace.
+ * This decides access for every surface (plans/README.md, invariant 4).
+ */
+export async function nodeChain(a: Caller, nodeId: string): Promise<ChainLink[]> {
 	const rows = rowsOf<Omit<ChainLink, 'role'> & { rank: number | null }>(await db.execute(sql`
 		with recursive chain as (
 			select "id", "parentId", "name", "kind", "mimeType", "size", "trashedAt" is not null as trashed, 0 as depth
@@ -59,7 +112,7 @@ export async function nodeChain(a: DriveAccess, nodeId: string): Promise<ChainLi
 			select n."id", n."parentId", n."name", n."kind", n."mimeType", n."size", n."trashedAt" is not null, c.depth + 1
 			from "node" n join chain c on n."id" = c."parentId"
 		)
-		select c.*, (select ${rankSql} from "grant" g where g."nodeId" = c."id" and ${grantsForSql(a)}) as rank
+		select c.*, ${ownRankSql(a, sql`c."id"`)} as rank
 		from chain c order by c.depth desc
 	`))
 	let rank = baseRank(a)
@@ -69,19 +122,18 @@ export async function nodeChain(a: DriveAccess, nodeId: string): Promise<ChainLi
 	})
 }
 
-/** Highest direct grant on each node, for the caller. */
-export async function directRoles(a: DriveAccess, nodeIds: string[]): Promise<Map<string, number>> {
+/** The caller's own rank on each node (grants and link set there, not inherited). */
+export async function directRoles(a: Caller, nodeIds: string[]): Promise<Map<string, number>> {
 	if (!nodeIds.length) return new Map()
 	const rows = rowsOf<{ nodeId: string, rank: number }>(await db.execute(sql`
-		select g."nodeId", ${rankSql} as rank from "grant" g
-		where g."nodeId" in (${sql.join(nodeIds.map(id => sql`${id}`), sql`, `)}) and ${grantsForSql(a)}
-		group by g."nodeId"
+		select n."id" as "nodeId", ${ownRankSql(a, sql`n."id"`)} as rank from "node" n
+		where n."id" in (${sql.join(nodeIds.map(id => sql`${id}`), sql`, `)})
 	`))
 	return new Map(rows.map(r => [r.nodeId, Number(r.rank)]))
 }
 
 /** Nodes with the caller's role on each, given the role inherited from their common parent (null at the root). */
-export async function withRoles<T extends { id: string }>(a: DriveAccess, nodes: T[], inherited: NodeRole | null) {
+export async function withRoles<T extends { id: string }>(a: Caller, nodes: T[], inherited: NodeRole | null) {
 	const direct = await directRoles(a, nodes.map(n => n.id))
 	const base = Math.max(baseRank(a), inherited ? nodeRoles.indexOf(inherited) + 1 : 0)
 	return nodes
@@ -89,13 +141,11 @@ export async function withRoles<T extends { id: string }>(a: DriveAccess, nodes:
 		.filter((n): n is T & { myRole: NodeRole } => n.myRole !== null)
 }
 
-const rankOf = (role: NodeRole) => nodeRoles.indexOf(role) + 1
-
 /**
  * The node, if the caller holds at least `min` on it. 404 when it is missing, in another workspace, invisible to the
  * caller or in the trash (unless `trash: 'include'`); 403 when visible with too low a role.
  */
-export async function requireNodeRole(a: DriveAccess, nodeId: string, min: NodeRole, opts: { trash?: 'include' } = {}) {
+export async function requireNodeRole(a: Caller, nodeId: string, min: NodeRole, opts: { trash?: 'include' } = {}) {
 	const chain = await nodeChain(a, nodeId)
 	const node = chain.at(-1)
 	if (!node?.role) throw notFound()

@@ -15,6 +15,27 @@
       "when": 1797008024486,
       "tag": "0001_drive",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797017080306,
+      "tag": "0002_rooms",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797060996352,
+      "tag": "0003_links",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797087351582,
+      "tag": "0004_comments",
+      "breakpoints": true
     }
   ]
 }

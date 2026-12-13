@@ -6,7 +6,7 @@ const props = defineProps<{ nodes: DriveItem[], loading?: boolean, trash?: boole
 const emit = defineEmits<{
 	rename: [DriveItem], move: [DriveItem], share: [DriveItem], trash: [DriveItem], restore: [DriveItem], delete: [DriveItem]
 }>()
-const { slug, base } = useDrive()
+const { slug, base, openPath } = useDrive()
 
 const columns: TableColumn<DriveItem>[] = [
 	{ accessorKey: 'name', header: 'Name' },
@@ -52,8 +52,8 @@ function actions(node: DriveItem): DropdownMenuItem[][] {
 			<div class="flex items-center gap-2">
 				<UIcon :name="row.original.kind === 'folder' ? 'i-lucide-folder' : 'i-lucide-file'" class="size-4 shrink-0 text-muted" />
 				<NuxtLink
-					v-if="!trash && row.original.kind === 'folder'"
-					:to="`/w/${slug}/f/${row.original.id}`"
+					v-if="!trash && (row.original.kind === 'folder' || openPath(row.original))"
+					:to="openPath(row.original) ?? `/w/${slug}/f/${row.original.id}`"
 					class="font-medium text-highlighted hover:underline"
 				>{{ row.original.name }}</NuxtLink>
 				<a

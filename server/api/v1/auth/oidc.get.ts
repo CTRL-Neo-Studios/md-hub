@@ -1,9 +1,13 @@
-import { sendRedirect, useServerHooks } from "nuxt/server";
+import { defineHandler, deleteCookie, getCookie, getQuery, sendRedirect, setCookie, useServerHooks } from "nuxt/server";
 import { db, schema } from "@nuxthub/db";
 import { eq } from 'drizzle-orm'
 
+const returnCookie = "signin-return";
+// A path on this site only: not `//host` or `/\host`, which browsers treat as another site.
+const isLocalPath = (path: unknown): path is string => typeof path === "string" && /^\/(?![/\\])/.test(path);
+
 // Client id, secret and discovery URL come from `runtimeConfig.oauth.oidc` (env `NUXT_OAUTH_OIDC_*`).
-export default defineOAuthOidcEventHandler({
+const oidc = defineOAuthOidcEventHandler({
 	config: {
 		scope: ["openid", "profile", "email"],
 	},
@@ -54,11 +58,20 @@ export default defineOAuthOidcEventHandler({
 			},
 		});
 
-		return sendRedirect(event, "/");
+		// Back to the page that sent the user to sign in (`?redirect=`), such as a share link.
+		const back = getCookie(event, returnCookie);
+		deleteCookie(event, returnCookie, { path: "/" });
+		return sendRedirect(event, isLocalPath(back) ? back : "/");
 	},
 
 	onError(event, error) {
 		console.error("[OIDC] error:", error);
 		return sendRedirect(event, `/signin?error=${encodeURIComponent(error.message ?? "login_failed")}`);
 	},
+});
+
+export default defineHandler((event) => {
+	const { redirect } = getQuery(event);
+	if (isLocalPath(redirect)) setCookie(event, returnCookie, redirect, { path: "/", httpOnly: true, sameSite: "lax", maxAge: 600 });
+	return oidc(event);
 });

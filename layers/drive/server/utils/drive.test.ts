@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm'
 import { useTestBlob, useTestDb } from '../../../../test/db'
 import type { User } from '#shared/types/db'
 import type { DriveAccess } from './access'
-import type { NodeRole, WorkspaceRole } from '../../shared/utils/drive'
+import { linkRoles, type NodeRole, type WorkspacePolicies, type WorkspaceRole } from '../../shared/utils/drive'
 
 const { db, schema } = await useTestDb()
 const blob = useTestBlob()
@@ -13,6 +13,7 @@ const access = await import('./access')
 const nodes = await import('./nodes')
 const sharing = await import('./sharing')
 const ws = await import('./workspaces')
+const comments = await import('./comments')
 
 let seq = 0
 async function newUser(verified = true): Promise<User> {
@@ -189,6 +190,158 @@ describe('storage', () => {
 		for (const table of ['workspace', 'membership', 'invite', 'node', 'grant'])
 			expect([table, (await db.execute(sql.raw(`select count(*)::int as n from "${table}"`))).rows[0]]).toEqual([table, { n: 0 }])
 		expect(blob.files.size).toBe(0)
+	})
+})
+
+describe('share links', () => {
+	const setPolicies = async (policies: WorkspacePolicies) => {
+		await ws.setWorkspacePolicies(ownerA, policies)
+		ownerA = await access.loadDriveAccess(owner, slug)
+	}
+	const viaLink = async (token: string, user: User | undefined, nodeId: string) => {
+		const caller = await access.resolveLink(token, user)
+		return caller && ((await access.nodeChain(caller, nodeId)).at(-1)?.role ?? null)
+	}
+
+	it('gives the role the policy allows, by caller and by link role, on the node and below', async () => {
+		const folder = await nodes.createDriveFolder(ownerA, null, 'Shared')
+		const inner = await nodes.uploadDriveFile(ownerA, folder.id, file('inner.txt'))
+		const outsider = await newUser()
+		const memberUser = await newUser()
+		await join(slug, memberUser, 'member')
+		await setPolicies({ guestLinks: true })
+		const rows = []
+		for (const anonymousEdit of [false, true]) {
+			await setPolicies({ anonymousEdit })
+			for (const role of linkRoles) {
+				const { token } = await sharing.createLink(ownerA, folder.id, { role })
+				rows.push([anonymousEdit, role, ...await Promise.all([undefined, outsider, memberUser].map(u => viaLink(token, u, inner.id)))])
+			}
+		}
+		// Columns: anonymousEdit, link role, then the role of an anonymous visitor, a signed-in outsider and a member.
+		expect(rows).toEqual([
+			[false, 'viewer', 'viewer', 'viewer', 'viewer'],
+			[false, 'commenter', 'viewer', 'commenter', 'commenter'],
+			[false, 'editor', 'viewer', 'editor', 'editor'],
+			[true, 'viewer', 'viewer', 'viewer', 'viewer'],
+			[true, 'commenter', 'commenter', 'commenter', 'commenter'],
+			[true, 'editor', 'editor', 'editor', 'editor'],
+		])
+		// A member keeps a higher role of their own; nothing outside the link's node is reached.
+		await sharing.setGrant(ownerA, folder.id, { subjectType: 'member', userId: memberUser.id, role: 'editor' })
+		const { token } = await sharing.createLink(ownerA, folder.id, { role: 'viewer' })
+		expect(await viaLink(token, memberUser, inner.id)).toBe('editor')
+		const sibling = await nodes.createDriveFolder(ownerA, null, 'Sibling')
+		expect(await viaLink(token, outsider, sibling.id)).toBeNull()
+	})
+
+	it('reaches only its own workspace and subtree', async () => {
+		await setPolicies({ guestLinks: true })
+		const folder = await nodes.createDriveFolder(ownerA, null, 'In')
+		const inside = await nodes.uploadDriveFile(ownerA, folder.id, file('inside.txt'))
+		const outside = await nodes.uploadDriveFile(ownerA, null, file('outside.txt'))
+		const caller = (await access.resolveLink((await sharing.createLink(ownerA, folder.id, { role: 'editor' })).token))!
+		const outsider = await newUser()
+		const other = await access.loadDriveAccess(outsider, (await ws.createWorkspace(outsider, { name: 'Other' })).slug)
+		const foreign = await nodes.uploadDriveFile(other, null, file('foreign.txt'))
+		expect(await status(nodes.getDriveNode(caller, foreign.id))).toBe(404)
+		expect(await status(nodes.getDriveNode(caller, outside.id))).toBe(404)
+		expect((await nodes.listDriveChildren(caller, null)).map(n => n.name)).toEqual(['In'])
+		expect((await nodes.listDriveFiles(caller, 'text/plain')).map(f => f.name)).toEqual(['inside.txt'])
+		expect((await nodes.getDriveNode(caller, inside.id)).path.map(p => p.name)).toEqual(['In'])
+	})
+
+	it('stops working when revoked, expired or switched off; creating one needs owner and the policy', async () => {
+		const folder = await nodes.createDriveFolder(ownerA, null, 'F')
+		expect(await status(sharing.createLink(ownerA, folder.id, { role: 'viewer' }))).toBe(403)
+		await setPolicies({ guestLinks: true })
+		const revoked = await sharing.createLink(ownerA, folder.id, { role: 'viewer' })
+		const expired = await sharing.createLink(ownerA, folder.id, { role: 'viewer', expiresAt: new Date(Date.now() + 60_000) })
+		const kept = await sharing.createLink(ownerA, folder.id, { role: 'viewer' })
+		expect(await status(sharing.createLink(ownerA, folder.id, { role: 'viewer', expiresAt: new Date(Date.now() - 1) }))).toBe(400)
+		expect(await access.resolveLink(revoked.token)).not.toBeNull()
+
+		await sharing.revokeLink(ownerA, folder.id, revoked.id)
+		await db.update(schema.linkShare).set({ expiresAt: new Date(Date.now() - 1000) }).where(sql`${schema.linkShare.id} = ${expired.id}`)
+		expect(await access.resolveLink(revoked.token)).toBeNull()
+		expect(await access.resolveLink(expired.token)).toBeNull()
+		expect(await access.resolveLink(kept.token)).not.toBeNull()
+		expect((await sharing.listLinks(ownerA, folder.id)).map(l => l.id).sort()).toEqual([expired.id, kept.id].sort())
+		await setPolicies({ guestLinks: false })
+		expect(await access.resolveLink(kept.token)).toBeNull()
+		expect(await access.resolveLink('not a token')).toBeNull()
+
+		await setPolicies({ guestLinks: true })
+		const bob = await newUser()
+		const bobA = await join(slug, bob, 'member')
+		await sharing.setGrant(ownerA, folder.id, { subjectType: 'member', userId: bob.id, role: 'editor' })
+		expect(await status(sharing.createLink(bobA, folder.id, { role: 'viewer' }))).toBe(403)
+	})
+
+	it('outsiders join as guest members only with the externalGuests policy', async () => {
+		const outsider = await newUser()
+		expect(await status(ws.addMember(ownerA, outsider.email, 'guest'))).toBe(403)
+		await setPolicies({ externalGuests: true })
+		expect(await ws.addMember(ownerA, outsider.email, 'guest')).toEqual({ added: 'member' })
+	})
+})
+
+describe('comments', () => {
+	const anchor = { start: 1, end: 2 }
+	const asAuthor = (u: User) => ({ kind: 'user' as const, id: u.id, name: u.username })
+
+	it('viewers read, commenters write, people edit their own, editors delete anyone\'s', async () => {
+		const note = await nodes.uploadDriveFile(ownerA, null, file('n.md'))
+		const [viewer, commenter, editor] = [await newUser(), await newUser(), await newUser()]
+		const grant = async (u: User, role: NodeRole) => {
+			const a = await join(slug, u, 'member')
+			await sharing.setGrant(ownerA, note.id, { subjectType: 'member', userId: u.id, role })
+			return a
+		}
+		const viewerA = await grant(viewer, 'viewer')
+		const commenterA = await grant(commenter, 'commenter')
+		const editorA = await grant(editor, 'editor')
+
+		expect(await status(comments.createThread(viewerA, asAuthor(viewer), note.id, { anchor, quote: 'q', body: 'no' }))).toBe(403)
+		const { id: threadId } = await comments.createThread(commenterA, asAuthor(commenter), note.id, { anchor, quote: 'q', body: 'first' })
+		await comments.replyToThread(editorA, asAuthor(editor), note.id, threadId, 'second')
+		const [thread] = await comments.listThreads(viewerA, note.id)
+		expect(thread!.comments.map(c => [c.author.name, c.body])).toEqual([[commenter.username, 'first'], [editor.username, 'second']])
+		expect(thread!.anchor).toEqual(anchor)
+		const [first, second] = thread!.comments
+
+		// Nobody edits someone else's comment, whatever their role; the owner of the node included.
+		expect(await status(comments.editComment(editorA, asAuthor(editor), note.id, first!.id, 'hijacked'))).toBe(403)
+		expect(await status(comments.editComment(ownerA, asAuthor(owner), note.id, first!.id, 'hijacked'))).toBe(403)
+		expect(await status(comments.deleteComment(commenterA, asAuthor(commenter), note.id, second!.id))).toBe(403)
+		await comments.editComment(commenterA, asAuthor(commenter), note.id, first!.id, 'first, edited')
+		expect((await comments.listThreads(viewerA, note.id))[0]!.comments[0]).toMatchObject({ body: 'first, edited', editedAt: expect.any(String) })
+
+		await comments.resolveThread(commenterA, asAuthor(commenter), note.id, threadId, true)
+		expect((await comments.listThreads(viewerA, note.id))[0]).toMatchObject({ resolvedBy: commenter.username, resolvedAt: expect.any(String) })
+		expect(await status(comments.resolveThread(viewerA, asAuthor(viewer), note.id, threadId, false))).toBe(403)
+
+		// The last comment deleted takes the thread with it.
+		await comments.deleteComment(editorA, asAuthor(editor), note.id, first!.id)
+		await comments.deleteComment(editorA, asAuthor(editor), note.id, second!.id)
+		expect(await comments.listThreads(viewerA, note.id)).toEqual([])
+	})
+
+	it('a guest through a link comments under the name in their session, and threads stay with their node', async () => {
+		await ws.setWorkspacePolicies(ownerA, { guestLinks: true, anonymousEdit: true })
+		ownerA = await access.loadDriveAccess(owner, slug)
+		const note = await nodes.uploadDriveFile(ownerA, null, file('n.md'))
+		const other = await nodes.uploadDriveFile(ownerA, null, file('other.md'))
+		const guest = (await access.resolveLink((await sharing.createLink(ownerA, note.id, { role: 'commenter' })).token))!
+		const visitor = { kind: 'guest' as const, id: 'g1', name: 'Visitor' }
+		const { id: threadId } = await comments.createThread(guest, visitor, note.id, { anchor, quote: 'q', body: 'hello' })
+		expect((await comments.listThreads(ownerA, note.id))[0]!.author).toEqual(visitor)
+		// Another visitor's session has another id: same name, not the same author.
+		const [own] = (await comments.listThreads(guest, note.id))[0]!.comments
+		expect(await status(comments.editComment(guest, { ...visitor, id: 'g2' }, note.id, own!.id, 'x'))).toBe(403)
+		// A thread is reached only through its own node, and the link reaches only its node.
+		expect(await status(comments.replyToThread(ownerA, asAuthor(owner), other.id, threadId, 'x'))).toBe(404)
+		expect(await status(comments.listThreads(guest, other.id))).toBe(404)
 	})
 })
 

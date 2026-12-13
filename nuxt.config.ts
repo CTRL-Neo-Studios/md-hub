@@ -57,6 +57,9 @@ export default defineNuxtConfig({
 		},
 		rateLimiter: {
 			interval: 100000,
+			// API calls made while rendering a page on the server have no client address, so they would all share one
+			// bucket across every visitor. The page request that caused them is counted under the visitor's own address.
+			whiteList: [''],
 		}
 	},
 
