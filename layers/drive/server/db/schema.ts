@@ -123,6 +123,24 @@ export const comment = pgTable("comment", {
 	index().on(t.threadId),
 ]);
 
+/** A saved copy of a file's content, at `ws/<workspaceId>/v/<nodeId>/<versionId>`. The bytes are the app's. */
+export const nodeVersion = pgTable("node_version", {
+	id: uuid().primaryKey().defaultRandom(),
+	nodeId: uuid().notNull().references(() => node.id, { onDelete: "cascade" }),
+	kind: text({ enum: ["auto", "named", "restore", "publish"] }).notNull(),
+	label: text(),
+	size: bigint({ mode: "number" }).notNull(),
+	/** sha256 of the bytes, hex. */
+	contentHash: text().notNull(),
+	// Unknown for an automatic version saved after the last writer left.
+	authorKind: text({ enum: ["user", "guest"] }),
+	authorId: text(),
+	authorName: text(),
+	createdAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+}, t => [
+	index().on(t.nodeId, t.createdAt),
+]);
+
 const bytea = customType<{ data: Uint8Array, driverData: Uint8Array }>({ dataType: () => "bytea" });
 
 /**

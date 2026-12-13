@@ -1,14 +1,17 @@
-import { Hocuspocus, type onAuthenticatePayload, type WebSocketLike } from '@hocuspocus/server'
+import { Hocuspocus, type onAuthenticatePayload, type onStoreDocumentPayload, type WebSocketLike } from '@hocuspocus/server'
 import { useServerHooks } from 'nuxt/server'
 import { eq } from 'drizzle-orm'
 import * as Y from 'yjs'
 import { db, schema } from '@nuxthub/db'
 import type { User } from '#shared/types/db'
-import { hasNodeRole, type GuestIdentity } from '../../shared/utils/drive'
-import { loadDriveAccess, requireNodeRole, resolveLink, type Caller } from './access'
+import { hasNodeRole, type Author, type GuestIdentity } from '../../shared/utils/drive'
+import { loadDriveAccess, requireNodeRole, resolveLink, type Caller, type DriveNode } from './access'
 
 /** What a connection carries from its WebSocket upgrade: the signed-in user, or the identity of a visitor without an account. */
 export type RoomContext = { user?: User, guest?: GuestIdentity }
+const authorOf = (context?: RoomContext): Author | null => context?.user
+	? { kind: 'user', id: context.user.id, name: context.user.username }
+	: context?.guest ? { kind: 'guest', id: context.guest.id, name: context.guest.name } : null
 /** The Hocuspocus token of a member, who is known by the session alone. Any other token is a share link's. */
 export const memberToken = 'session'
 
@@ -33,6 +36,33 @@ async function roomNode(documentName: string) {
 	if (!room) return undefined
 	const [node] = await db.select().from(schema.node).where(eq(schema.node.id, room.nodeId))
 	return node?.workspaceId === room.workspaceId ? node : undefined
+}
+
+/** Fills a node's room document: from its saved state, or by the app that owns the file from the file's bytes. */
+async function fillRoom(node: DriveNode, document: Y.Doc) {
+	const [saved] = await db.select().from(schema.roomState).where(eq(schema.roomState.nodeId, node.id))
+	if (saved) Y.applyUpdate(document, saved.state)
+	else await useServerHooks().callHook('drive:room:seed', { node, document })
+}
+
+/** The file's bytes as the app makes them from `document` (`drive:room:content`); undefined if no app does. */
+export async function documentContent(node: DriveNode, document: Y.Doc) {
+	const content: { data?: Uint8Array } = {}
+	await useServerHooks().callHook('drive:room:content', { node, document, content })
+	return content.data
+}
+
+/** The node's current content from its open room, or loaded for the moment without opening one (nothing is stored). */
+export async function roomContent(server: Hocuspocus, node: DriveNode) {
+	const live = server.documents.get(`${node.workspaceId}/${node.id}`)
+	if (live) return documentContent(node, live)
+	const document = new Y.Doc()
+	try {
+		await fillRoom(node, document)
+		return await documentContent(node, document)
+	} finally {
+		document.destroy()
+	}
 }
 
 /** The caller a token makes in the room's workspace: a member by session, or whoever holds the share link. */
@@ -68,11 +98,7 @@ export function createRoomServer(timing: { debounce?: number, maxDebounce?: numb
 
 		async onLoadDocument({ documentName, document }) {
 			const node = await roomNode(documentName)
-			if (!node) return
-			const [saved] = await db.select().from(schema.roomState).where(eq(schema.roomState.nodeId, node.id))
-			if (saved) Y.applyUpdate(document, saved.state)
-			// No room yet: the app that owns the file fills the document from the file's bytes.
-			else await useServerHooks().callHook('drive:room:seed', { node, document })
+			if (node) await fillRoom(node, document)
 		},
 
 		async afterLoadDocument({ documentName, document }) {
@@ -93,7 +119,7 @@ export function createRoomServer(timing: { debounce?: number, maxDebounce?: numb
 			sizes.delete(documentName)
 		},
 
-		async onStoreDocument({ documentName, document }) {
+		async onStoreDocument({ documentName, document, lastContext }: onStoreDocumentPayload<RoomContext>) {
 			// A node deleted while its room was open has nothing to store into.
 			const node = await roomNode(documentName)
 			if (!node) return
@@ -101,7 +127,7 @@ export function createRoomServer(timing: { debounce?: number, maxDebounce?: numb
 			sizes.set(documentName, state.byteLength)
 			await db.insert(schema.roomState).values({ nodeId: node.id, state })
 				.onConflictDoUpdate({ target: schema.roomState.nodeId, set: { state, updatedAt: new Date() } })
-			await useServerHooks().callHook('drive:room:stored', { node, document })
+			await useServerHooks().callHook('drive:room:stored', { node, document, author: authorOf(lastContext) })
 		},
 	})
 }

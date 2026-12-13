@@ -24,7 +24,8 @@ const props = defineProps<{
 	/** The note's comment threads; open ones are highlighted. */
 	threads: ThreadView[]
 }>()
-const emit = defineEmits<{ commentsChanged: [] }>()
+/** The server says when the note's `comments` or `versions` change (rooms.ts, `notifyRoom`). */
+const emit = defineEmits<{ roomMessage: [type: string] }>()
 /** Who else has the note open, and whether this user may only read. */
 const people = defineModel<NotePerson[]>('people', { default: () => [] })
 const readOnly = defineModel<boolean>('readOnly', { default: true })
@@ -60,9 +61,9 @@ const provider: HocuspocusProvider = new HocuspocusProvider({
 	},
 	// The server closes the room when access in the workspace changes: authenticate again to learn the new role.
 	onClose: () => void provider.authenticate(),
-	// The server says when comments change (rooms.ts, `notifyRoom`).
 	onStateless: ({ payload }) => {
-		if (payload.includes('"type":"comments"')) emit('commentsChanged')
+		const type = (JSON.parse(payload) as { type?: unknown }).type
+		if (typeof type === 'string') emit('roomMessage', type)
 	},
 })
 onBeforeUnmount(() => {
@@ -197,7 +198,7 @@ function anchorSelection() {
 	if (!selection || selection.empty) return null
 	return { anchor: createAnchor(text, selection.from, selection.to), quote: text.toString().slice(selection.from, selection.to) }
 }
-defineExpose({ anchorSelection })
+defineExpose({ anchorSelection, currentText: () => text.toString() })
 
 // --- the editor -----------------------------------------------------------------------------------
 // Built once per note: a new `yCollab` per render breaks undo.

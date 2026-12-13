@@ -12,6 +12,7 @@
     "test": "bun test"
   },
   "dependencies": {
+    "@codemirror/merge": "^6.13.0",
     "@electric-sql/pglite": "^0.6.3",
     "@hocuspocus/provider": "^4",
     "@hocuspocus/server": "^4.10.0",
@@ -30,7 +31,6 @@
     "aws4fetch": "^1.0.20",
     "drizzle-kit": "^0.31.11",
     "drizzle-orm": "^0.45.4",
-    "lib0": "^0.2.120",
     "motion-v": "^2.14.0",
     "nitro": "^3.0.261103-rc",
     "nuxt": "^4.7.1",

@@ -1,7 +1,7 @@
 import { createError, getRouterParam, type RequestEvent } from 'nuxt/server'
 import { z } from 'zod'
 import { useServerAuth } from '#server/utils/core/useServerAuth'
-import type { CommentAuthor } from '../../shared/utils/drive'
+import type { Author } from '../../shared/utils/drive'
 import { driveError, loadDriveAccess, notFound, resolveLink, type Caller } from './access'
 
 /** The signed-in, unbanned user; 401 otherwise. */
@@ -32,7 +32,7 @@ export const requireCaller = (event: RequestEvent): Promise<Caller> =>
 	getRouterParam(event, 'token') ? requireLinkAccess(event) : requireDriveAccess(event)
 
 /** Who writes as the caller: their account, or the name a visitor without one chose (`POST /api/v1/guest`). */
-export async function requireCommentAuthor(event: RequestEvent, caller: Caller): Promise<CommentAuthor> {
+export async function requireAuthor(event: RequestEvent, caller: Caller): Promise<Author> {
 	if (caller.user) return { kind: 'user', id: caller.user.id, name: caller.user.username }
 	const guest = (await useServerAuth().getUserSession(event)).guest
 	if (!guest) throw driveError(400, 'Choose a name first')

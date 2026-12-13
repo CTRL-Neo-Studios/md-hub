@@ -1,8 +1,8 @@
 /// <reference types="bun" />
 import { describe, expect, it } from 'bun:test'
 import * as Y from 'yjs'
-import { simpleDiffString } from 'lib0/diff'
 import { createAnchor, resolveAnchor } from './anchors'
+import { replaceText } from './text'
 
 /** Two peers of one note, each with its own Yjs document. */
 function peers(initial: string) {
@@ -60,17 +60,13 @@ describe('comment anchors', () => {
 		expect([words(a, anchor), words(b, anchor)]).toEqual(['three and four', 'three and four'])
 	})
 
-	it('survive a whole-text replacement that changes only text outside them', () => {
-		// How a version restore writes (phase 6): the smallest single change between the two texts.
+	it('survive a whole-text replacement that changes text before and after them', () => {
+		// How a version restore writes: only the differing spans change.
 		const { a, b, sync } = peers('# Title\n\nKeep this sentence.\n\nOld ending.')
 		const anchor = createAnchor(a, 9, 27)
 		expect(words(a, anchor)).toBe('Keep this sentence')
-		const target = '# New title\n\nKeep this sentence.\n\nOld ending.'
-		const { index, remove, insert } = simpleDiffString(a.toString(), target)
-		a.doc!.transact(() => {
-			a.delete(index, remove)
-			a.insert(index, insert)
-		})
+		const target = '# New title\n\nKeep this sentence.\n\nA new ending.'
+		replaceText(a, target)
 		sync()
 		expect(b.toString()).toBe(target)
 		expect(words(b, anchor)).toBe('Keep this sentence')

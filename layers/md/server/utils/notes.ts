@@ -1,8 +1,11 @@
 import type * as Y from 'yjs'
 import type { schema } from '@nuxthub/db'
+import type { Author } from '../../../drive/shared/utils/drive'
 import { nodeBlobKey } from '../../../drive/server/utils/access'
 import { useBlob } from '../../../drive/server/utils/blob'
 import { writeDriveFile } from '../../../drive/server/utils/nodes'
+import { addVersion, contentHash, newestVersion } from '../../../drive/server/utils/versions'
+import { replaceText } from '../../shared/text'
 
 type DriveNode = typeof schema.node.$inferSelect
 
@@ -23,7 +26,30 @@ export async function seedNote(node: DriveNode, document: Y.Doc) {
 	if (text) noteText(document).insert(0, text)
 }
 
-/** Writes the note's text back to its file: the one place note text leaves the room (plans/README.md, invariant 7). */
+/**
+ * The note's text as bytes: what leaves the room as its file and its versions (plans/README.md, invariant 7).
+ * Phase 8 makes this the clean text.
+ */
+export const noteContent = (document: Y.Doc) => new TextEncoder().encode(noteText(document).toString())
+
+/** Writes the note's text back to its file. */
 export async function exportNote(node: DriveNode, document: Y.Doc) {
-	await writeDriveFile(node, new TextEncoder().encode(noteText(document).toString()))
+	await writeDriveFile(node, noteContent(document))
+}
+
+/** How long automatic versions are apart, at least. */
+export const autoVersionGap = 10 * 60 * 1000
+
+/** After a save: a new automatic version if the text differs from the newest version and the last automatic one is old enough. */
+export async function autoVersion(node: DriveNode, document: Y.Doc, author: Author | null) {
+	const data = noteContent(document)
+	if ((await newestVersion(node.id))?.contentHash === contentHash(data)) return
+	const lastAuto = await newestVersion(node.id, 'auto')
+	if (lastAuto && Date.now() - lastAuto.createdAt.getTime() < autoVersionGap) return
+	await addVersion(node, { kind: 'auto', data, author })
+}
+
+/** Makes the note's text `data` as one ordinary edit that people in the note see live (`replaceText`). */
+export function restoreNote(document: Y.Doc, data: Uint8Array) {
+	replaceText(noteText(document), new TextDecoder().decode(data).replace(/\r\n?/g, '\n'))
 }

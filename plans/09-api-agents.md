@@ -28,7 +28,7 @@ Programs and LLMs read and edit notes through md-hub, under the same access rule
   |---|---|
   | `replace` | Replace `find` with `replace`. `find` must match exactly once, or the request fails with 409 and the match count. |
   | `insert` | Insert text at the start, at the end, or after a named heading. |
-  | `set` | Replace the whole note. Only the changed span is touched, found with `simpleDiffString`. Rejects pending suggestions first (phase 8). |
+  | `set` | Replace the whole note. Only the changed spans are touched (`replaceText` in layers/md/shared/text.ts, as restore does). Rejects pending suggestions first (phase 8). |
 
 - `mode` is `edit` or `suggest`. A `commenter` token is always `suggest`, so "the LLM proposes, a person accepts" needs nothing extra.
   Suggestions go through the same marking code as the editor (map entries over the server connection's Yjs client id), with `by` set to the token's subject.

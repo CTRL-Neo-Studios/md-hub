@@ -58,20 +58,25 @@ export type WorkspaceView = {
 	myRole: WorkspaceRole
 }
 
-/** Who wrote a comment: an account (`user`) or a visitor without one (`guest`). */
-export type CommentAuthor = { kind: 'user' | 'guest', id: string, name: string }
-export type CommentView = { id: string, author: CommentAuthor, body: string, createdAt: string, editedAt: string | null }
+/** Who wrote a comment or made a version: an account (`user`) or a visitor without one (`guest`). */
+export type Author = { kind: 'user' | 'guest', id: string, name: string }
+export type CommentView = { id: string, author: Author, body: string, createdAt: string, editedAt: string | null }
 /** A comment thread as the API returns it, its comments oldest first. `anchor` is the app's own JSON. */
 export type ThreadView = {
 	id: string
 	anchor: unknown
 	quote: string
-	author: CommentAuthor
+	author: Author
 	resolvedAt: string | null
 	resolvedBy: string | null
 	createdAt: string
 	comments: CommentView[]
 }
+
+/** `auto` while editing, `named` on request, `restore` the text just before a restore, `publish` (phase 7). */
+export const versionKinds = ['auto', 'named', 'restore', 'publish'] as const
+export type VersionKind = typeof versionKinds[number]
+export type VersionView = { id: string, kind: VersionKind, label: string | null, size: number, author: Author | null, createdAt: string }
 
 /** What opening a share link shows: the shared node and the workspace it is in. */
 export type SharedView = { workspaceName: string, node: DriveItem & { workspaceId: string } }

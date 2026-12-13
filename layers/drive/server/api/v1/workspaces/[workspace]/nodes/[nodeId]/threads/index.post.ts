@@ -1,6 +1,6 @@
 import { defineHandler, readValidatedBody } from 'nuxt/server'
 import { z } from 'zod'
-import { commentBodySchema, requireCaller, requireCommentAuthor, uuidParam } from '#layers/drive/server/utils/http'
+import { commentBodySchema, requireCaller, requireAuthor, uuidParam } from '#layers/drive/server/utils/http'
 import { createThread } from '#layers/drive/server/utils/comments'
 
 // `anchor` is the app's JSON, kept as given (a few hundred bytes at most).
@@ -12,6 +12,6 @@ const body = z.object({
 
 export default defineHandler(async (event) => {
 	const caller = await requireCaller(event)
-	const author = await requireCommentAuthor(event, caller)
+	const author = await requireAuthor(event, caller)
 	return createThread(caller, author, uuidParam(event, 'nodeId'), await readValidatedBody(event, body))
 })

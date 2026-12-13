@@ -6,8 +6,8 @@ Google Docs for Markdown, self-hosted: workspaces and folders with sharing, and 
 Work in progress. The design and the phases are in [plans/](plans/README.md). Today the app has sign-in through any
 OpenID Connect provider, workspaces with members, a file drive (folders, uploads, sharing with roles, a trash),
 collaborative Markdown notes (live editing with cursors, wikilinks between notes, image embeds, comment threads on
-selected text), and sharing outside the workspace: share links, guests, and editing without an account, each a
-workspace setting that is off by default.
+selected text, version history with compare and restore), and sharing outside the workspace: share links, guests, and
+editing without an account, each a workspace setting that is off by default.
 
 Built with Nuxt 4, Nuxt UI, NuxtHub (Drizzle on Postgres) and S3-compatible storage.
 

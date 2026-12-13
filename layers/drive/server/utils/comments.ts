@@ -1,15 +1,15 @@
 import { useServerHooks } from 'nuxt/server'
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm'
 import { db, schema } from '@nuxthub/db'
-import type { CommentAuthor, ThreadView } from '../../shared/utils/drive'
+import type { Author, ThreadView } from '../../shared/utils/drive'
 import { driveError, requireNodeRole, type Caller } from './access'
 
 // Reading needs viewer; writing needs commenter. People edit and delete their own comments; editors delete anyone's.
 
-const authorColumns = (a: CommentAuthor) => ({ authorKind: a.kind, authorId: a.id, authorName: a.name })
-const authorOf = (row: { authorKind: 'user' | 'guest', authorId: string, authorName: string }): CommentAuthor =>
+const authorColumns = (a: Author) => ({ authorKind: a.kind, authorId: a.id, authorName: a.name })
+const authorOf = (row: { authorKind: 'user' | 'guest', authorId: string, authorName: string }): Author =>
 	({ kind: row.authorKind, id: row.authorId, name: row.authorName })
-const isAuthor = (row: { authorKind: string, authorId: string }, a: CommentAuthor) => row.authorKind === a.kind && row.authorId === a.id
+const isAuthor = (row: { authorKind: string, authorId: string }, a: Author) => row.authorKind === a.kind && row.authorId === a.id
 
 /** Open rooms of the node hear about it, so their clients fetch the threads again. */
 const changed = (caller: Caller, nodeId: string, threadId: string) =>
@@ -38,7 +38,7 @@ export async function listThreads(caller: Caller, nodeId: string): Promise<Threa
 	}))
 }
 
-export async function createThread(caller: Caller, author: CommentAuthor, nodeId: string, input: { anchor: unknown, quote: string, body: string }) {
+export async function createThread(caller: Caller, author: Author, nodeId: string, input: { anchor: unknown, quote: string, body: string }) {
 	await requireNodeRole(caller, nodeId, 'commenter')
 	const thread = await db.transaction(async (tx) => {
 		const [thread] = await tx.insert(schema.commentThread)
@@ -57,7 +57,7 @@ async function requireThread(nodeId: string, threadId: string) {
 	return thread
 }
 
-export async function replyToThread(caller: Caller, author: CommentAuthor, nodeId: string, threadId: string, body: string) {
+export async function replyToThread(caller: Caller, author: Author, nodeId: string, threadId: string, body: string) {
 	await requireNodeRole(caller, nodeId, 'commenter')
 	await requireThread(nodeId, threadId)
 	const [created] = await db.insert(schema.comment).values({ threadId, body, ...authorColumns(author) }).returning({ id: schema.comment.id })
@@ -65,7 +65,7 @@ export async function replyToThread(caller: Caller, author: CommentAuthor, nodeI
 	return created!
 }
 
-export async function resolveThread(caller: Caller, author: CommentAuthor, nodeId: string, threadId: string, resolved: boolean) {
+export async function resolveThread(caller: Caller, author: Author, nodeId: string, threadId: string, resolved: boolean) {
 	await requireNodeRole(caller, nodeId, 'commenter')
 	await requireThread(nodeId, threadId)
 	await db.update(schema.commentThread)
@@ -84,7 +84,7 @@ async function requireComment(nodeId: string, commentId: string) {
 }
 
 /** Only its author edits a comment. */
-export async function editComment(caller: Caller, author: CommentAuthor, nodeId: string, commentId: string, body: string) {
+export async function editComment(caller: Caller, author: Author, nodeId: string, commentId: string, body: string) {
 	await requireNodeRole(caller, nodeId, 'commenter')
 	const target = await requireComment(nodeId, commentId)
 	if (!isAuthor(target, author)) throw driveError(403, 'Only its author can edit a comment')
@@ -93,7 +93,7 @@ export async function editComment(caller: Caller, author: CommentAuthor, nodeId:
 }
 
 /** Its author or an editor deletes a comment; a thread left with no comments goes too. */
-export async function deleteComment(caller: Caller, author: CommentAuthor, nodeId: string, commentId: string) {
+export async function deleteComment(caller: Caller, author: Author, nodeId: string, commentId: string) {
 	const { role } = await requireNodeRole(caller, nodeId, 'commenter')
 	const target = await requireComment(nodeId, commentId)
 	if (!isAuthor(target, author) && role === 'commenter') throw driveError(403, 'Only its author or an editor can delete a comment')

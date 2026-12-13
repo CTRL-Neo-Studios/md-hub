@@ -1,10 +1,10 @@
 import { createError } from 'nuxt/server'
-import { and, asc, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import { db, schema } from '@nuxthub/db'
 import { hasNodeRole, type NodeRole } from '../../shared/utils/drive'
 import {
 	accessChanged, baseRank, driveError, grantsForSql, isUniqueViolation, isWorkspaceAdmin, nodeBlobKey, nodeChain, ownRankSql,
-	requireDestination, requireNodeRole, roleOfRank, rowsOf, withRoles, type Caller, type DriveAccess,
+	requireDestination, requireNodeRole, roleOfRank, rowsOf, versionBlobKey, withRoles, type Caller, type DriveAccess,
 } from './access'
 import { useBlob } from './blob'
 
@@ -191,7 +191,7 @@ export async function listDriveTrash(a: DriveAccess) {
 	return trashed.map((n, i) => ({ ...n, myRole: roles[i]! })).filter(n => hasNodeRole(n.myRole, 'editor'))
 }
 
-/** Deletes a trashed node and everything below it, rows first, then the files' bytes. Needs owner. */
+/** Deletes a trashed node and everything below it, rows first, then the files' and their versions' bytes. Needs owner. */
 export async function deleteDriveNode(a: DriveAccess, nodeId: string) {
 	const { chain } = await requireNodeRole(a, nodeId, 'owner', { trash: 'include' })
 	if (!chain.at(-1)!.trashed) throw driveError(400, 'Move it to the trash first')
@@ -203,10 +203,15 @@ export async function deleteDriveNode(a: DriveAccess, nodeId: string) {
 		)
 		select "id", "size" from sub where "kind" = 'file'
 	`))
+	const versions = files.length
+		? await db.select({ id: schema.nodeVersion.id, nodeId: schema.nodeVersion.nodeId, size: schema.nodeVersion.size }).from(schema.nodeVersion)
+			.where(inArray(schema.nodeVersion.nodeId, files.map(f => f.id)))
+		: []
 	await db.delete(schema.node).where(eq(schema.node.id, nodeId))
-	await reserveStorage(a.workspace.id, -files.reduce((sum, f) => sum + Number(f.size), 0))
+	await reserveStorage(a.workspace.id, -[...files, ...versions].reduce((sum, f) => sum + Number(f.size), 0))
 	// Bytes go last: if this fails, what is left is unreachable storage, never a file that lost its content.
-	if (files.length) await useBlob().del(files.map(f => nodeBlobKey(a.workspace.id, f.id)))
+	const keys = [...files.map(f => nodeBlobKey(a.workspace.id, f.id)), ...versions.map(v => versionBlobKey(a.workspace.id, v.nodeId, v.id))]
+	if (keys.length) await useBlob().del(keys)
 	await accessChanged(a.workspace.id)
 }
 

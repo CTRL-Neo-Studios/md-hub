@@ -118,7 +118,7 @@ Measured on a 200 KB note with 20,000 edits of history and 50 pending suggestion
 | Room name | `<workspaceId>/<nodeId>` |
 | Yjs types in a note's room | `doc.getText('content')`, `doc.getMap('suggestions')` |
 | Current content in S3 | `ws/<workspaceId>/n/<nodeId>` |
-| Version in S3 | `ws/<workspaceId>/n/<nodeId>/v/<versionId>` |
+| Version in S3 | `ws/<workspaceId>/v/<nodeId>/<versionId>` (not below the file's key: local disk storage cannot hold both) |
 | Routes | `/w/<workspace>` and `/w/<workspace>/f/<folderId>` browser, `/w/<workspace>/n/<nodeId>` editor, `/s/<token>` and `/s/<token>/<folderId>` share link, `/s/<token>/n/<nodeId>` note through a link, `/p/<workspace>/<slug>` published |
 
 ## Stack facts checked on 2026-12-11
@@ -132,7 +132,8 @@ Measured on a 200 KB note with 20,000 edits of history and 50 pending suggestion
   It is not usable with Hocuspocus 4.10 today. Phase 0 treats it as the fallback.
 - NuxtHub's blob storage has an S3 driver configured by `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`.
 - `nuxt-authorization` 0.3.5 supports `allowGuest` abilities.
-- `lib0` (a Yjs dependency) ships `simpleDiffString`, enough for restore and whole-file edits without a diff library.
+- `lib0` (a Yjs dependency) ships `simpleDiffString`, but it replaces one span from the first difference to the last.
+  Phase 6 restores with `presentableDiff` from `@codemirror/merge` instead, which keeps unchanged text between changes.
 
 ## Deferred, by decision
 

@@ -166,4 +166,6 @@ export async function requireDestination(a: DriveAccess, parentId: string | null
 }
 
 export const nodeBlobKey = (workspaceId: string, nodeId: string) => `ws/${workspaceId}/n/${nodeId}`
+// Not below the file's own key: on local disk a key cannot be both a file and a folder.
+export const versionBlobKey = (workspaceId: string, nodeId: string, versionId: string) => `ws/${workspaceId}/v/${nodeId}/${versionId}`
 
