@@ -1,7 +1,6 @@
 /// <reference types="bun" />
 import { beforeEach, describe, expect, it } from 'bun:test'
 import { eq, sql } from 'drizzle-orm'
-import { useServerHooks } from 'nuxt/server'
 import * as Y from 'yjs'
 import { useTestBlob, useTestDb } from '../../../../test/db'
 import type { User } from '#shared/types/db'
@@ -17,16 +16,8 @@ const { addMember, createWorkspace } = await import('../../../drive/server/utils
 const { useRooms } = await import('../../../drive/server/utils/rooms')
 const versions = await import('../../../drive/server/utils/versions')
 const notes = await import('./notes')
-
-// The md plugin's wiring (server/plugins/notes.ts).
-const hooks = useServerHooks()
-hooks.hook('drive:room:seed', ({ node, document }) => notes.seedNote(node, document))
-hooks.hook('drive:room:stored', async ({ node, document, author }) => {
-	await notes.exportNote(node, document)
-	await notes.autoVersion(node, document, author)
-})
-hooks.hook('drive:room:content', ({ document, content }) => { content.data = notes.noteContent(document) })
-hooks.hook('drive:room:restore', ({ document, data }) => notes.restoreNote(document, data))
+// The md plugin's wiring; test files share one process, so it is registered once for all of them.
+await import('../../../../test/md')
 
 const encode = (s: string) => new TextEncoder().encode(s)
 const decode = (b?: Uint8Array) => new TextDecoder().decode(b)

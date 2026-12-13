@@ -1,4 +1,5 @@
 import type * as Y from 'yjs'
+import { useServerHooks } from 'nuxt/server'
 import type { schema } from '@nuxthub/db'
 import type { Author } from '../../../drive/shared/utils/drive'
 import { nodeBlobKey } from '../../../drive/server/utils/access'
@@ -52,4 +53,19 @@ export async function autoVersion(node: DriveNode, document: Y.Doc, author: Auth
 /** Makes the note's text `data` as one ordinary edit that people in the note see live (`replaceText`). */
 export function restoreNote(document: Y.Doc, data: Uint8Array) {
 	replaceText(noteText(document), new TextDecoder().decode(data).replace(/\r\n?/g, '\n'))
+}
+
+/** Markdown files open as notes: their room holds the text, and the file and the versions follow the room. */
+export function wireNotes() {
+	const hooks = useServerHooks()
+	hooks.hook('drive:room:seed', ({ node, document }) => (isNote(node) ? seedNote(node, document) : undefined))
+	hooks.hook('drive:room:stored', async ({ node, document, author }) => {
+		if (!isNote(node)) return
+		await exportNote(node, document)
+		await autoVersion(node, document, author)
+	})
+	hooks.hook('drive:room:content', ({ node, document, content }) => {
+		if (isNote(node)) content.data = noteContent(document)
+	})
+	hooks.hook('drive:room:restore', ({ node, document, data }) => (isNote(node) ? restoreNote(document, data) : undefined))
 }

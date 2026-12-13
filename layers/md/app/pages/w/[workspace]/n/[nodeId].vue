@@ -35,6 +35,7 @@ const { me } = useDriveIdentity()
 				</template>
 				<template #right>
 					<UBadge v-if="readOnly" label="View only" icon="i-lucide-eye" color="neutral" variant="subtle" />
+					<NotePublish v-if="data" :node-id="data.node.id" :can-publish="data.node.myRole === 'owner'" />
 					<UAvatarGroup size="sm" :max="5">
 						<UTooltip v-for="p in people" :key="p.clientId" :text="p.name">
 							<UAvatar :alt="p.name" :style="{ backgroundColor: p.color }" :ui="{ fallback: 'text-white' }" />

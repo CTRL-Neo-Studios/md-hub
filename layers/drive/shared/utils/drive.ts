@@ -78,6 +78,9 @@ export const versionKinds = ['auto', 'named', 'restore', 'publish'] as const
 export type VersionKind = typeof versionKinds[number]
 export type VersionView = { id: string, kind: VersionKind, label: string | null, size: number, author: Author | null, createdAt: string }
 
+/** A published page as its node's members see it. `changed`: the content differs from what the page shows. */
+export type PublicationView = { path: string, publishedAt: string, publishedBy: string | null, changed: boolean }
+
 /** What opening a share link shows: the shared node and the workspace it is in. */
 export type SharedView = { workspaceName: string, node: DriveItem & { workspaceId: string } }
 

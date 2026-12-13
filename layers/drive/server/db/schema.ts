@@ -141,6 +141,20 @@ export const nodeVersion = pgTable("node_version", {
 	index().on(t.nodeId, t.createdAt),
 ]);
 
+/** A file published as a public page at `/p/<workspace slug>/<slug>`, pinned to a `publish` version until republished. */
+export const publication = pgTable("publication", {
+	nodeId: uuid().primaryKey().references(() => node.id, { onDelete: "cascade" }),
+	workspaceId: uuid().notNull().references(() => workspace.id, { onDelete: "cascade" }),
+	versionId: uuid().notNull().references(() => nodeVersion.id),
+	slug: text().notNull(),
+	/** Files the pinned content shows, the only ones served from the page: `{ id, name }`, worked out when publishing. */
+	attachments: jsonb().$type<{ id: string, name: string }[]>().notNull().default([]),
+	publishedBy: text().references(() => user.id, { onDelete: "set null", onUpdate: "cascade" }),
+	publishedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+}, t => [
+	uniqueIndex().on(t.workspaceId, t.slug),
+]);
+
 const bytea = customType<{ data: Uint8Array, driverData: Uint8Array }>({ dataType: () => "bytea" });
 
 /**

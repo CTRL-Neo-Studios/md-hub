@@ -119,7 +119,7 @@ Measured on a 200 KB note with 20,000 edits of history and 50 pending suggestion
 | Yjs types in a note's room | `doc.getText('content')`, `doc.getMap('suggestions')` |
 | Current content in S3 | `ws/<workspaceId>/n/<nodeId>` |
 | Version in S3 | `ws/<workspaceId>/v/<nodeId>/<versionId>` (not below the file's key: local disk storage cannot hold both) |
-| Routes | `/w/<workspace>` and `/w/<workspace>/f/<folderId>` browser, `/w/<workspace>/n/<nodeId>` editor, `/s/<token>` and `/s/<token>/<folderId>` share link, `/s/<token>/n/<nodeId>` note through a link, `/p/<workspace>/<slug>` published |
+| Routes | `/w/<workspace>` and `/w/<workspace>/f/<folderId>` browser, `/w/<workspace>/n/<nodeId>` editor, `/s/<token>` and `/s/<token>/<folderId>` share link, `/s/<token>/n/<nodeId>` note through a link, `/p/<workspace>/<slug>` published, `/p/<workspace>/<slug>/_a/<nodeId>` its attachments |
 
 ## Stack facts checked on 2026-12-11
 

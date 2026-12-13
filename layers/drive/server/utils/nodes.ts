@@ -122,8 +122,13 @@ const inlineTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp
 
 /** The file's bytes as a response, for a caller who can view it. */
 export async function driveFileResponse(a: Caller, nodeId: string) {
-	const { node, key } = await requireDriveFile(a, nodeId)
-	const bytes = await useBlob().get(key)
+	const { node } = await requireDriveFile(a, nodeId)
+	return fileResponse(a.workspace.id, node)
+}
+
+/** A file's bytes as a response, with no access check: the caller has made one. */
+export async function fileResponse(workspaceId: string, node: { id: string, name: string, mimeType: string | null }) {
+	const bytes = await useBlob().get(nodeBlobKey(workspaceId, node.id))
 	if (!bytes) throw createError({ statusCode: 404, statusMessage: 'File content is missing' })
 	const type = node.mimeType ?? 'application/octet-stream'
 	return new Response(bytes, {
@@ -167,6 +172,15 @@ export async function moveDriveNode(a: DriveAccess, nodeId: string, parentId: st
 export async function trashDriveNode(a: DriveAccess, nodeId: string) {
 	await requireNodeRole(a, nodeId, 'editor')
 	await db.update(schema.node).set({ trashedAt: new Date() }).where(eq(schema.node.id, nodeId))
+	// Published pages of the node and of everything below it go away; restoring does not bring them back.
+	await db.execute(sql`
+		with recursive sub as (
+			select "id" from "node" where "id" = ${nodeId}
+			union all
+			select n."id" from "node" n join sub s on n."parentId" = s."id"
+		)
+		delete from "publication" where "nodeId" in (select "id" from sub)
+	`)
 	await accessChanged(a.workspace.id)
 }
 

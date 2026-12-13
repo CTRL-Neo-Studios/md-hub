@@ -3,8 +3,7 @@ import { z } from 'zod'
 import { requireDriveAccess } from '#layers/drive/server/utils/http'
 import { renameWorkspace, setWorkspacePolicies } from '#layers/drive/server/utils/workspaces'
 
-// `publish` is phase 7's.
-const policies = z.object({ guestLinks: z.boolean(), anonymousEdit: z.boolean(), externalGuests: z.boolean() }).partial().strict()
+const policies = z.object({ guestLinks: z.boolean(), anonymousEdit: z.boolean(), externalGuests: z.boolean(), publish: z.boolean() }).partial().strict()
 const body = z.union([z.object({ name: z.string() }), z.object({ policies })])
 
 export default defineHandler(async (event) => {

@@ -43,6 +43,13 @@
       "when": 1797143253244,
       "tag": "0005_versions",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797147240305,
+      "tag": "0006_publish",
+      "breakpoints": true
     }
   ]
 }
