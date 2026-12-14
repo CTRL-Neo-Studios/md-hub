@@ -18,7 +18,7 @@ Built with Nuxt 4, Nuxt UI, NuxtHub (Drizzle on Postgres) and S3-compatible stor
 Requires [Bun](https://bun.sh) and Node 22 or later.
 
 ```bash
-cp .env.example .env     # fill in NUXT_APP_SECRET and the NUXT_OAUTH_OIDC_* values
+cp .env.example .env     # fill in NUXT_APP_SECRET and a sign-in provider (NUXT_OAUTH_GITHUB_* or NUXT_OAUTH_OIDC_*)
 bun install
 bunx nuxt db migrate     # creates the tables (embedded PGlite in .data/db when DATABASE_URL is unset)
 bun run dev              # http://localhost:3000
@@ -39,15 +39,17 @@ All settings are environment variables; `.env.example` lists them.
 |---|---|
 | `DATABASE_URL` | Postgres connection string. Required in production. |
 | `NUXT_APP_SECRET` | Seals the session cookie. At least 32 characters. |
+| `NUXT_OAUTH_GITHUB_CLIENT_ID`, `NUXT_OAUTH_GITHUB_CLIENT_SECRET` | Sign-in with GitHub: a GitHub OAuth app whose authorization callback URL is `https://<host>/api/v1/auth/github`. |
 | `NUXT_OAUTH_OIDC_CLIENT_ID`, `NUXT_OAUTH_OIDC_CLIENT_SECRET`, `NUXT_OAUTH_OIDC_OPENID_CONFIG` | Your OpenID Connect provider. Register `https://<host>/api/v1/auth/oidc` as its redirect URL. |
 | `NUXT_PUBLIC_OIDC_PROVIDER_NAME` | Name on the sign-in button. |
 | `NUXT_S3_ACCESS_KEY_ID`, `NUXT_S3_SECRET_ACCESS_KEY`, `NUXT_S3_BUCKET`, `NUXT_S3_REGION`, `NUXT_S3_ENDPOINT` | File storage. Without a bucket, files are stored on local disk in `.data/blob`. |
 | `NUXT_PUBLIC_SITE_NAME`, `NUXT_PUBLIC_SITE_URL` | Shown in the page title and links. |
 | `NUXT_DRIVE_PERSONAL_WORKSPACES` | `true` (default) gives everyone a personal workspace at first sign-in. `false` for single-company installs. |
 
-The provider must return an `email` claim. A login whose email matches an existing account only takes that account
-over when the provider marks the email as verified. Workspace invitations to an address are accepted the same way:
-when someone signs in with that address verified.
+Set up GitHub, an OpenID Connect provider, or both; the sign-in page shows a button for each one configured. The
+provider must share an email address (with GitHub, the account's primary address). A login whose email matches an
+existing account only takes that account over when the provider marks the email as verified. Workspace invitations to
+an address are accepted the same way: when someone signs in with that address verified.
 
 Instance admins (user role `admin`) can list workspaces and set their storage and member limits through
 `GET /api/v1/admin/workspaces` and `PATCH /api/v1/admin/workspaces/<id>/limits`. They get no access to workspace content.

@@ -22,6 +22,7 @@ const actions = useDriveActions(refresh)
 				:nodes="data ?? []"
 				:loading="status === 'pending'"
 				trash
+				:background="[[{ label: 'Refresh', icon: 'i-lucide-refresh-cw', onSelect: () => refresh() }]]"
 				@restore="actions.restore"
 				@delete="actions.delete"
 			/>

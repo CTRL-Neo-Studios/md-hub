@@ -22,6 +22,7 @@ const actions = useDriveActions(refresh)
 			<DriveNodeTable
 				:nodes="data ?? []"
 				:loading="status === 'pending'"
+				:background="[[{ label: 'Refresh', icon: 'i-lucide-refresh-cw', onSelect: () => refresh() }]]"
 				@rename="actions.rename"
 				@move="actions.move"
 				@share="actions.share"

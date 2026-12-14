@@ -14,6 +14,6 @@ export function useDriveIdentity() {
 		return user ? { id: user.id, name: user.username, color: colorOf(user.id) } : session.value?.guest ?? null
 	})
 	const signedIn = computed(() => !!auth.user.value)
-	const signIn = () => navigateTo(`/api/v1/auth/oidc?redirect=${encodeURIComponent(route.fullPath)}`, { external: true })
+	const signIn = () => navigateTo({ path: '/signin', query: { redirect: route.fullPath } })
 	return { me, signedIn, signIn }
 }

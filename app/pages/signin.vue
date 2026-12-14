@@ -8,6 +8,12 @@ definePageMeta({
 const providerName = useRuntimeConfig().public.oidcProviderName;
 const route = useRoute();
 const error = computed(() => typeof route.query.error === "string" ? route.query.error : undefined);
+// Back to the page that sent the visitor here (a share link, say), after signing in.
+const redirect = typeof route.query.redirect === "string" ? `?redirect=${encodeURIComponent(route.query.redirect)}` : "";
+const { data: configured } = await useFetch("/api/v1/auth/providers", { default: () => [] });
+const providers = computed(() => configured.value.map(p => p === "github"
+	? { label: "Continue with GitHub", icon: "i-simple-icons-github", to: `/api/v1/auth/github${redirect}`, external: true }
+	: { label: `Continue with ${providerName}`, icon: "i-lucide-key-round", to: `/api/v1/auth/oidc${redirect}`, external: true }));
 </script>
 
 <template>
@@ -18,15 +24,11 @@ const error = computed(() => typeof route.query.error === "string" ? route.query
 				title="Sign In/Sign Up"
 				description="Sign in/Sign up to an account to continue."
 				icon="i-lucide-log-in"
-				:providers="[
-					{
-						label: `Continue with ${providerName}`,
-						icon: 'i-lucide-key-round',
-						to: '/api/v1/auth/oidc',
-						external: true,
-					},
-				]"
+				:providers="providers"
 			/>
+			<p v-if="!providers.length" class="text-sm text-muted">
+				No sign-in provider is configured on this server.
+			</p>
 		</UPageCard>
 	</UMain>
 </template>

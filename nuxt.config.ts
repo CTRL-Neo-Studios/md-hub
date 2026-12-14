@@ -76,6 +76,11 @@ export default defineNuxtConfig({
 				openidConfig: '',
 				redirectURL: '',
 			},
+			github: {
+				clientId: '',
+				clientSecret: '',
+				redirectURL: '',
+			},
 		},
 		public: {
 			siteName: '',

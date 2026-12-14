@@ -1,8 +1,14 @@
 <script setup lang="ts">
-import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
+import type { ContextMenuItem, DropdownMenuItem, TableColumn, TableRow } from '@nuxt/ui'
 import type { DriveItem } from '#layers/drive/shared/utils/drive'
 
-const props = defineProps<{ nodes: DriveItem[], loading?: boolean, trash?: boolean }>()
+const props = defineProps<{
+	nodes: DriveItem[]
+	loading?: boolean
+	trash?: boolean
+	/** The right-click menu outside the rows (e.g. New, Upload). */
+	background: ContextMenuItem[][]
+}>()
 const emit = defineEmits<{
 	rename: [DriveItem], move: [DriveItem], share: [DriveItem], trash: [DriveItem], restore: [DriveItem], delete: [DriveItem]
 }>()
@@ -22,6 +28,7 @@ const formatSize = (bytes: number) => {
 	return `${(bytes / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`
 }
 const formatDate = (value: string) => new Date(value).toLocaleString()
+const linkTo = (node: DriveItem) => (node.kind === 'folder' ? `/w/${slug.value}/f/${node.id}` : openPath(node))
 
 function actions(node: DriveItem): DropdownMenuItem[][] {
 	if (props.trash) {
@@ -32,8 +39,12 @@ function actions(node: DriveItem): DropdownMenuItem[][] {
 		] : []]
 	}
 	const edit = hasNodeRole(node.myRole, 'editor')
+	const open = linkTo(node)
 	return [
-		node.kind === 'file' ? [{ label: 'Download', icon: 'i-lucide-download', to: `${base.value}/nodes/${node.id}/content`, external: true }] : [],
+		[
+			...(open ? [{ label: 'Open', icon: node.kind === 'folder' ? 'i-lucide-folder-open' : 'i-lucide-file-text', to: open }] : []),
+			...(node.kind === 'file' ? [{ label: 'Download', icon: 'i-lucide-download', to: `${base.value}/nodes/${node.id}/content`, external: true }] : []),
+		],
 		[
 			...(hasNodeRole(node.myRole, 'owner') ? [{ label: 'Share', icon: 'i-lucide-user-plus', onSelect: () => emit('share', node) }] : []),
 			...(edit ? [
@@ -44,16 +55,37 @@ function actions(node: DriveItem): DropdownMenuItem[][] {
 		edit ? [{ label: 'Move to trash', icon: 'i-lucide-trash', color: 'error' as const, onSelect: () => emit('trash', node) }] : [],
 	]
 }
+
+// One menu for the whole table: the background's, replaced by a row's when the click lands on a row
+// (the capture listener runs first, the row's `contextmenu` after it).
+const menu = shallowRef<ContextMenuItem[][]>([])
+const onRowMenu = (_event: Event, row: TableRow<DriveItem>) => (menu.value = actions(row.original))
 </script>
 
 <template>
-	<UTable :data="nodes" :columns="columns" :loading="loading" :empty="trash ? 'The trash is empty.' : 'Nothing here yet.'">
+	<UContextMenu :items="menu">
+		<div class="min-h-full flex-1" @contextmenu.capture="menu = background">
+			<UTable
+				:data="nodes"
+				:columns="columns"
+				:loading="loading"
+				:empty="trash ? 'The trash is empty.' : 'Nothing here yet.'"
+				:ui="{
+					base: 'table-fixed border-separate border-spacing-0',
+					thead: '[&>tr]:bg-elevated/50 [&>tr]:after:content-none',
+					tbody: '[&>tr]:last:[&>td]:border-b-0',
+					th: 'py-2 first:rounded-l-lg last:rounded-r-lg border-y border-default first:border-l last:border-r',
+					td: 'border-b border-default',
+					separator: 'h-0',
+				}"
+				@contextmenu="onRowMenu"
+			>
 		<template #name-cell="{ row }">
 			<div class="flex items-center gap-2">
 				<UIcon :name="row.original.kind === 'folder' ? 'i-lucide-folder' : 'i-lucide-file'" class="size-4 shrink-0 text-muted" />
 				<NuxtLink
-					v-if="!trash && (row.original.kind === 'folder' || openPath(row.original))"
-					:to="openPath(row.original) ?? `/w/${slug}/f/${row.original.id}`"
+					v-if="!trash && linkTo(row.original)"
+					:to="linkTo(row.original)!"
 					class="font-medium text-highlighted hover:underline"
 				>{{ row.original.name }}</NuxtLink>
 				<a
@@ -75,10 +107,12 @@ function actions(node: DriveItem): DropdownMenuItem[][] {
 		</template>
 		<template #actions-cell="{ row }">
 			<div class="flex justify-end">
-				<UDropdownMenu :items="actions(row.original)">
+				<UDropdownMenu :items="actions(row.original)" :content="{ align: 'end' }">
 					<UButton icon="i-lucide-ellipsis-vertical" color="neutral" variant="ghost" :aria-label="`Actions for ${row.original.name}`" />
 				</UDropdownMenu>
 			</div>
 		</template>
-	</UTable>
+			</UTable>
+		</div>
+	</UContextMenu>
 </template>

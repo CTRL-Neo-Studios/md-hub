@@ -42,6 +42,12 @@ const newItems = computed(() => [[
 	...drive.create.map(kind => ({ label: kind.label, icon: kind.icon, onSelect: () => create(kind) })),
 ]])
 
+const refreshItem = { label: 'Refresh', icon: 'i-lucide-refresh-cw', onSelect: () => refresh() }
+// Right-click outside the rows: what the New and Upload buttons do.
+const background = computed(() => canAdd.value
+	? [newItems.value[0]!, [{ label: 'Upload files', icon: 'i-lucide-upload', onSelect: () => picker.value?.click() }], [refreshItem]]
+	: [[refreshItem]])
+
 const picker = ref<HTMLInputElement>()
 const uploading = ref(false)
 async function upload(event: Event) {
@@ -82,6 +88,7 @@ async function upload(event: Event) {
 			<DriveNodeTable
 				:nodes="nodes ?? []"
 				:loading="status === 'pending'"
+				:background="background"
 				@rename="actions.rename"
 				@move="actions.move"
 				@share="actions.share"
