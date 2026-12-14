@@ -38,7 +38,7 @@ async function create(kind: { label: string, mimeType: string, extension: string
 	else await refresh()
 }
 const newItems = computed(() => [[
-	{ label: 'Folder', icon: 'i-lucide-folder-plus', onSelect: newFolder },
+	{ label: 'New folder', icon: 'i-lucide-folder-plus', onSelect: newFolder },
 	...drive.create.map(kind => ({ label: kind.label, icon: kind.icon, onSelect: () => create(kind) })),
 ]])
 
