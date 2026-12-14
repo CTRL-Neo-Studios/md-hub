@@ -50,6 +50,13 @@
       "when": 1797147240305,
       "tag": "0006_publish",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797208956480,
+      "tag": "0007_tokens",
+      "breakpoints": true
     }
   ]
 }

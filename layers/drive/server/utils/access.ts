@@ -11,11 +11,13 @@ export type DriveNode = typeof schema.node.$inferSelect
 
 /** A share link the caller came through: `role` on `nodeId` and below, already capped by the workspace's policies. */
 export type LinkScope = { id: string, nodeId: string, role: LinkRole }
+/** An API token the member is acting through: never above `maxRole`, and only on `nodeId` and below when set. */
+export type TokenScope = { id: string, name: string, maxRole: NodeRole, nodeId: string | null }
 /**
- * Who is asking, in which workspace: a member, someone holding a share link (signed in or not), or both.
- * Reading goes through this; changing the drive needs a member (`DriveAccess`). Phase 9 adds API tokens.
+ * Who is asking, in which workspace: a member, someone holding a share link (signed in or not), or both; or a member
+ * through an API token. Reading goes through this; changing the drive needs a member (`DriveAccess`).
  */
-export type Caller = { workspace: Workspace, user?: User, membership?: Membership, link?: LinkScope }
+export type Caller = { workspace: Workspace, user?: User, membership?: Membership, link?: LinkScope, token?: TokenScope }
 /** A member of the workspace. */
 export type DriveAccess = Caller & { user: User, membership: Membership }
 
@@ -26,7 +28,7 @@ export type ChainLink = Pick<DriveNode, 'id' | 'parentId' | 'name' | 'kind' | 'm
 	role: NodeRole | null
 }
 
-export const driveError = (statusCode: 400 | 403 | 404 | 409 | 413, statusMessage: string) => createError({ statusCode, statusMessage })
+export const driveError = (statusCode: 400 | 401 | 403 | 404 | 409 | 413 | 429, statusMessage: string) => createError({ statusCode, statusMessage })
 // Nodes the caller cannot see answer exactly like nodes that do not exist.
 export const notFound = () => driveError(404, 'Not found')
 
@@ -98,6 +100,8 @@ export const ownRankSql = (a: Caller, id: SQL) => sql`greatest(
 )`
 export const roleOfRank = (rank: number) => (rank > 0 ? nodeRoles[rank - 1]! : null)
 export const baseRank = (a: Caller) => (isWorkspaceAdmin(a) ? nodeRoles.length : 0)
+/** The highest rank the caller may use: a token's `maxRole`, no limit otherwise. */
+export const rankCap = (a: Caller) => (a.token ? rankOf(a.token.maxRole) : nodeRoles.length)
 
 /**
  * The node and its ancestors, root first, with the caller's role on each. Empty if the node is not in this workspace.
@@ -116,9 +120,12 @@ export async function nodeChain(a: Caller, nodeId: string): Promise<ChainLink[]>
 		from chain c order by c.depth desc
 	`))
 	let rank = baseRank(a)
+	// A subtree token sees nothing above its node.
+	let inScope = !a.token?.nodeId
 	return rows.map(({ rank: own, ...link }) => {
 		rank = Math.max(rank, Number(own ?? 0))
-		return { ...link, size: Number(link.size), role: roleOfRank(rank) }
+		if (link.id === a.token?.nodeId) inScope = true
+		return { ...link, size: Number(link.size), role: inScope ? roleOfRank(Math.min(rank, rankCap(a))) : null }
 	})
 }
 
@@ -132,12 +139,16 @@ export async function directRoles(a: Caller, nodeIds: string[]): Promise<Map<str
 	return new Map(rows.map(r => [r.nodeId, Number(r.rank)]))
 }
 
-/** Nodes with the caller's role on each, given the role inherited from their common parent (null at the root). */
+/**
+ * Nodes with the caller's role on each, given the role inherited from their common parent (null at the root).
+ * A parent with a role is inside a subtree token's scope (`nodeChain`); at the root only the token's own node is.
+ */
 export async function withRoles<T extends { id: string }>(a: Caller, nodes: T[], inherited: NodeRole | null) {
-	const direct = await directRoles(a, nodes.map(n => n.id))
+	const scoped = a.token?.nodeId && !inherited ? nodes.filter(n => n.id === a.token!.nodeId) : nodes
+	const direct = await directRoles(a, scoped.map(n => n.id))
 	const base = Math.max(baseRank(a), inherited ? nodeRoles.indexOf(inherited) + 1 : 0)
-	return nodes
-		.map(n => ({ ...n, myRole: roleOfRank(Math.max(base, direct.get(n.id) ?? 0)) }))
+	return scoped
+		.map(n => ({ ...n, myRole: roleOfRank(Math.min(Math.max(base, direct.get(n.id) ?? 0), rankCap(a))) }))
 		.filter((n): n is T & { myRole: NodeRole } => n.myRole !== null)
 }
 
@@ -158,6 +169,7 @@ export async function requireNodeRole(a: Caller, nodeId: string, min: NodeRole, 
 export async function requireDestination(a: DriveAccess, parentId: string | null) {
 	if (parentId === null) {
 		if (a.membership.role === 'guest') throw driveError(403, 'Guests cannot add to the workspace root')
+		if (a.token?.nodeId) throw driveError(403, 'This token is limited to one folder')
 		return { chain: [] as ChainLink[] }
 	}
 	const { node, chain } = await requireNodeRole(a, parentId, 'editor')

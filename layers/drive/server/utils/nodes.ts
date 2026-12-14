@@ -4,7 +4,7 @@ import { db, schema } from '@nuxthub/db'
 import { hasNodeRole, type NodeRole } from '../../shared/utils/drive'
 import {
 	accessChanged, baseRank, driveError, grantsForSql, isUniqueViolation, isWorkspaceAdmin, nodeBlobKey, nodeChain, ownRankSql,
-	requireDestination, requireNodeRole, roleOfRank, rowsOf, versionBlobKey, withRoles, type Caller, type DriveAccess,
+	rankCap, requireDestination, requireNodeRole, roleOfRank, rowsOf, versionBlobKey, withRoles, type Caller, type DriveAccess,
 } from './access'
 import { useBlob } from './blob'
 
@@ -231,16 +231,20 @@ export async function deleteDriveNode(a: DriveAccess, nodeId: string) {
 
 /** Files of a type (`text/markdown`) or family (`image/`) anywhere in the workspace that the caller can see. */
 export async function listDriveFiles(a: Caller, mimeType: string) {
+	// A subtree token sees only its node and what is below it.
+	const scope = a.token?.nodeId
 	const rows = rowsOf<{ id: string, parentId: string | null, name: string, mimeType: string, rank: number }>(await db.execute(sql`
 		with recursive tree as (
-			select n."id", n."parentId", n."name", n."kind", n."mimeType", greatest(${baseRank(a)}::int, ${ownRankSql(a, sql`n."id"`)}) as rank
+			select n."id", n."parentId", n."name", n."kind", n."mimeType", greatest(${baseRank(a)}::int, ${ownRankSql(a, sql`n."id"`)}) as rank,
+				${scope ? sql`n."id" = ${scope}` : sql`true`} as "inScope"
 			from "node" n where n."workspaceId" = ${a.workspace.id} and n."parentId" is null and n."trashedAt" is null
 			union all
-			select c."id", c."parentId", c."name", c."kind", c."mimeType", greatest(t.rank, ${ownRankSql(a, sql`c."id"`)})
+			select c."id", c."parentId", c."name", c."kind", c."mimeType", greatest(t.rank, ${ownRankSql(a, sql`c."id"`)}),
+				${scope ? sql`t."inScope" or c."id" = ${scope}` : sql`true`}
 			from "node" c join tree t on c."parentId" = t."id" where c."trashedAt" is null
 		)
-		select "id", "parentId", "name", "mimeType", rank from tree
-		where rank > 0 and "kind" = 'file' and "mimeType" like ${`${mimeType.replace(/[%_\\]/g, '\\$&')}%`}
+		select "id", "parentId", "name", "mimeType", least(rank, ${rankCap(a)}::int) as rank from tree
+		where rank > 0 and "inScope" and "kind" = 'file' and "mimeType" like ${`${mimeType.replace(/[%_\\]/g, '\\$&')}%`}
 		order by "name"
 	`))
 	return rows.map(({ rank, ...file }) => ({ ...file, myRole: roleOfRank(Number(rank))! }))
@@ -256,7 +260,7 @@ export async function listDriveShared(a: DriveAccess) {
 	`))
 	// shortcut: one chain query per granted node; batch it if people get shared many separate items.
 	const chains = await Promise.all(granted.map(g => nodeChain(a, g.id)))
-	const ids = chains.filter(c => !c.some(l => l.trashed) && !c.at(-2)?.role).map(c => c.at(-1)!.id)
+	const ids = chains.filter(c => c.at(-1)?.role && !c.some(l => l.trashed) && !c.at(-2)?.role).map(c => c.at(-1)!.id)
 	if (!ids.length) return []
 	const nodes = await db.select().from(schema.node).where(sql`${schema.node.id} in (${sql.join(ids.map(id => sql`${id}`), sql`, `)})`).orderBy(asc(schema.node.name))
 	return nodes.map(n => ({ ...n, myRole: chains.find(c => c.at(-1)!.id === n.id)!.at(-1)!.role! }))

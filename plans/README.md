@@ -111,8 +111,9 @@ Measured on a 200 KB note with 20,000 edits of history and 50 pending suggestion
 |---|---|
 | Node roles, low to high | `viewer`, `commenter`, `editor`, `owner` |
 | Workspace roles | `owner`, `admin`, `member`, `guest` |
-| Caller | `Caller` (`workspace`, optional `user`, `membership`, `link`) reads; `DriveAccess` (a member: `user` and `membership` set) changes the drive. Phase 9 adds API tokens |
-| API | `/api/v1/workspaces/<slug>/…` (members, invites, nodes, links, files, trash, shared), `/api/v1/links/<token>/…` (nodes, files), `/api/v1/guest`, `/api/v1/admin/workspaces`; comments at `…/nodes/<id>/threads` and `…/nodes/<id>/comments` under both prefixes |
+| Caller | `Caller` (`workspace`, optional `user`, `membership`, `link`, `token`) reads; `DriveAccess` (a member: `user` and `membership` set) changes the drive. `token` (`TokenScope`: `maxRole`, optional `nodeId`) caps roles in `nodeChain` and `withRoles` |
+| API | `/api/v1/workspaces/<slug>/…` (members, invites, nodes, links, files, trash, shared, tokens), `/api/v1/links/<token>/…` (nodes, files), `/api/v1/guest`, `/api/v1/admin/workspaces`; comments at `…/nodes/<id>/threads` and `…/nodes/<id>/comments` under both prefixes; notes for programs at `…/nodes/<id>/note` (GET) and `…/nodes/<id>/edits` (POST) |
+| API tokens | `mdh_` + 43 base64url characters, sent as `Authorization: Bearer …`; table `api_token` keeps the SHA-256 hash; suggestions made through one have `by` = `token:<tokenId>` and the token's name |
 | Comment anchor (notes) | `{ start, end }`: Yjs relative positions as JSON (layers/md/shared/anchors.ts); a reply thread on a suggestion adds `suggestion: <id>` |
 | Access check | `requireDriveAccess(event)` → `DriveAccess`, `requireLinkAccess(event)` → `Caller`, `resolveLink(token, user?)`, `nodeChain(caller, nodeId)`, `requireNodeRole(caller, nodeId, minRole)` (layers/drive/server/utils/access.ts, http.ts) |
 | Room tokens | `session` for members; a share link's token otherwise |

@@ -5,7 +5,12 @@ import { workspaceSlugPattern, type WorkspaceLimits, type WorkspacePolicies, typ
 import { accessChanged, driveError, isUniqueViolation, isWorkspaceAdmin, type DriveAccess } from './access'
 import { useBlob } from './blob'
 
+// API tokens work on nodes; running the workspace (settings, members, deleting it) takes a signed-in member.
+const requireSession = (a: DriveAccess) => {
+	if (a.token) throw driveError(403, 'API tokens cannot manage the workspace')
+}
 const requireAdmin = (a: DriveAccess) => {
+	requireSession(a)
 	if (!isWorkspaceAdmin(a)) throw driveError(403, 'Only workspace owners and admins can do this')
 }
 
@@ -63,6 +68,7 @@ export async function setWorkspacePolicies(a: DriveAccess, policies: WorkspacePo
 
 /** Deletes the workspace's rows, then every stored file under its prefix. Owners only. */
 export async function deleteWorkspace(a: DriveAccess) {
+	requireSession(a)
 	if (a.membership.role !== 'owner') throw driveError(403, 'Only workspace owners can delete it')
 	await db.delete(schema.workspace).where(eq(schema.workspace.id, a.workspace.id))
 	const blob = useBlob()
@@ -157,6 +163,7 @@ export async function changeMemberRole(a: DriveAccess, userId: string, role: Wor
 
 /** Removes a member (or lets one leave), with their grants in this workspace. */
 export async function removeMember(a: DriveAccess, userId: string) {
+	requireSession(a)
 	const target = await targetMembership(a, userId)
 	if (userId !== a.user.id) {
 		requireAdmin(a)

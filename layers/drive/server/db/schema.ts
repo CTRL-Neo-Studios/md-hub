@@ -155,6 +155,26 @@ export const publication = pgTable("publication", {
 	uniqueIndex().on(t.workspaceId, t.slug),
 ]);
 
+/**
+ * A member's API token for one workspace (`Authorization: Bearer …`). It acts as the member, never above `maxRole`,
+ * and only on `nodeId` and below when set. Only the hash of the secret is kept.
+ */
+export const apiToken = pgTable("api_token", {
+	id: uuid().primaryKey().defaultRandom(),
+	userId: text().notNull().references(() => user.id, { onDelete: "cascade", onUpdate: "cascade" }),
+	workspaceId: uuid().notNull().references(() => workspace.id, { onDelete: "cascade" }),
+	name: text().notNull(),
+	tokenHash: text().notNull().unique(),
+	maxRole: text({ enum: ["viewer", "commenter", "editor", "owner"] }).notNull(),
+	nodeId: uuid().references(() => node.id, { onDelete: "cascade" }),
+	expiresAt: timestamp({ withTimezone: true }),
+	lastUsedAt: timestamp({ withTimezone: true }),
+	revokedAt: timestamp({ withTimezone: true }),
+	createdAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+}, t => [
+	index().on(t.userId, t.workspaceId),
+]);
+
 const bytea = customType<{ data: Uint8Array, driverData: Uint8Array }>({ dataType: () => "bytea" });
 
 /**

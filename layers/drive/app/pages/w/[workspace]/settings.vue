@@ -133,6 +133,8 @@ async function destroy() {
 					</template>
 				</UPageCard>
 
+				<DriveTokens />
+
 				<UPageCard v-if="isAdmin" title="Workspace" :description="`Address: /w/${slug}`" variant="subtle">
 					<form class="flex gap-2" @submit.prevent="rename">
 						<UInput v-model="name" class="flex-1" />

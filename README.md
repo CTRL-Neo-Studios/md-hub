@@ -7,8 +7,9 @@ Work in progress. The design and the phases are in [plans/](plans/README.md). To
 OpenID Connect provider, workspaces with members, a file drive (folders, uploads, sharing with roles, a trash),
 collaborative Markdown notes (live editing with cursors, wikilinks between notes, image embeds, comment threads on
 selected text, suggesting mode with accept and reject, version history with compare and restore), public pages for
-published notes, and sharing outside the workspace: share links, guests, and editing without an account. Sharing outside
-the workspace and publishing are workspace settings that are off by default.
+published notes, sharing outside the workspace (share links, guests, and editing without an account), and API tokens
+for programs and AI agents to read, edit and suggest. Sharing outside the workspace and publishing are workspace
+settings that are off by default.
 
 Built with Nuxt 4, Nuxt UI, NuxtHub (Drizzle on Postgres) and S3-compatible storage.
 
@@ -50,6 +51,42 @@ when someone signs in with that address verified.
 
 Instance admins (user role `admin`) can list workspaces and set their storage and member limits through
 `GET /api/v1/admin/workspaces` and `PATCH /api/v1/admin/workspaces/<id>/limits`. They get no access to workspace content.
+
+## API for programs and AI agents
+
+Members create tokens in a workspace's Settings, under "API tokens". A token acts as its member in that workspace, never
+with more than the role picked for it, and is sent as `Authorization: Bearer mdh_…`. It works on every
+`/api/v1/workspaces/<slug>/…` route about files and notes (listing, uploading, comments, versions, …), but not on
+workspace settings or members. Tokens can also be limited to one folder (`nodeId` when created through
+`POST /api/v1/workspaces/<slug>/tokens`). Each token may make 60 requests a minute.
+
+Reading and editing a note:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" https://<host>/api/v1/workspaces/<slug>/nodes/<noteId>/note
+# { "markdown": "# Plan\n…", "revision": "…" }
+
+curl -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  https://<host>/api/v1/workspaces/<slug>/nodes/<noteId>/edits -d '{
+    "mode": "suggest",
+    "ifRevision": "…",
+    "operations": [
+      { "op": "replace", "find": "quick brown", "replace": "slow red" },
+      { "op": "insert", "at": { "afterHeading": "Notes" }, "text": "A new line." }
+    ]
+  }'
+```
+
+- `markdown` is the clean text: pending suggestions are not in it.
+- Operations: `replace` (`find` must occur exactly once), `insert` (`at`: `"start"`, `"end"` or `{ "afterHeading": "…" }`,
+  which starts the text on the line after that heading), and `set` (the whole note, alone: only the parts that differ
+  change). All operations match against the note as it was before the request and must not overlap; they are applied as
+  one change that people with the note open see live.
+- `mode`: `edit` (default) or `suggest`. Below `editor` (the member's role or the token's), it is always `suggest`.
+  Suggestions made through a token carry the token's name, for someone to accept or reject. In `edit` mode, `set` first
+  rejects pending suggestions.
+- 409 when a `find` or heading matches zero or several times (`data.matches`), or when `ifRevision` is not the note's
+  current revision; nothing is changed then.
 
 ## Self-hosting
 
