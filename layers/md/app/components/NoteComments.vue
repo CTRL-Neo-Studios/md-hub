@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ContextMenuItem } from '@nuxt/ui'
 import { colorOf, type GuestIdentity, type ThreadView } from '#layers/drive/shared/utils/drive'
 import type { TextAnchor } from '#layers/md/shared/anchors'
 import type { Suggestion } from '#layers/md/shared/suggestions'
@@ -69,10 +70,85 @@ const cards = useTemplateRef<HTMLElement[]>('cards')
 watch(activeThread, id => cards.value?.find(c => c.dataset.thread === id)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
 const when = (iso: string | number) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 const isMine = (comment: ThreadView['comments'][number]) => comment.author.id === props.me.id
+
+// --- right-click menus ----------------------------------------------------------------------------
+// One menu for the panel: the panel's own, replaced by a card's (and a comment's inside it) as the event bubbles up.
+const { copy } = useClipboard()
+const menu = shallowRef<ContextMenuItem[][]>([])
+const handled = new WeakSet<Event>()
+// The open menu keeps focus inside itself, so a reply box is focused only after the menu has gone.
+let focusAfterClose: string | null = null
+const focusIn = (selector: string) => (focusAfterClose = selector)
+function onMenuOpen(open: boolean) {
+	const selector = focusAfterClose
+	if (open || !selector) return
+	focusAfterClose = null
+	setTimeout(() => document.querySelector<HTMLTextAreaElement>(`${selector} textarea`)?.focus(), 200)
+}
+
+const panelItems = (): ContextMenuItem[][] => [
+	props.canComment && !draft.value ? [{ label: 'Comment on selection', icon: 'i-lucide-message-square-plus', disabled: !props.hasSelection, onSelect: startDraft }] : [],
+	props.canReview && props.suggestions.length
+		? [
+				{ label: 'Accept all suggestions', icon: 'i-lucide-check-check', onSelect: () => props.review(true) },
+				{ label: 'Reject all suggestions', icon: 'i-lucide-x', onSelect: () => props.review(false) },
+			]
+		: [],
+	[{ label: 'Show resolved', type: 'checkbox', checked: showResolved.value, onUpdateChecked: (checked: boolean) => (showResolved.value = checked) }],
+]
+function threadItems(thread: ThreadView): ContextMenuItem[][] {
+	return [
+		[
+			{ label: 'Show in note', icon: 'i-lucide-text-cursor', onSelect: () => (activeThread.value = thread.id) },
+			{ label: 'Copy quoted text', icon: 'i-lucide-copy', onSelect: () => copy(thread.quote) },
+		],
+		props.canComment
+			? [
+					...(thread.resolvedAt
+						? []
+						: [{ label: 'Reply', icon: 'i-lucide-reply', onSelect: () => {
+								activeThread.value = thread.id
+								focusIn(`[data-thread="${thread.id}"]`)
+							} }]),
+					{ label: thread.resolvedAt ? 'Reopen' : 'Resolve', icon: thread.resolvedAt ? 'i-lucide-rotate-ccw' : 'i-lucide-check', onSelect: () => props.comments.resolve(thread.id, !thread.resolvedAt) },
+				]
+			: [],
+	]
+}
+function commentItems(comment: ThreadView['comments'][number]): ContextMenuItem[][] {
+	return [[
+		{ label: 'Copy comment', icon: 'i-lucide-copy', onSelect: () => copy(comment.body) },
+		...(props.canComment && isMine(comment) ? [{ label: 'Edit comment', icon: 'i-lucide-pencil', onSelect: () => (editing.value = { id: comment.id, body: comment.body }) }] : []),
+		...(props.canComment && (isMine(comment) || props.canModerate) ? [{ label: 'Delete comment', icon: 'i-lucide-trash-2', color: 'error' as const, onSelect: () => props.comments.remove(comment.id) }] : []),
+	]]
+}
+function suggestionItems(s: Suggestion): ContextMenuItem[][] {
+	return [
+		[
+			{ label: 'Show in note', icon: 'i-lucide-text-cursor', onSelect: () => props.focusSuggestion(s.id) },
+			...(props.canComment ? [{ label: 'Reply', icon: 'i-lucide-reply', onSelect: () => focusIn(`[data-suggestion="${s.id}"]`) }] : []),
+		],
+		props.canReview
+			? [
+					{ label: 'Accept', icon: 'i-lucide-check', color: 'success' as const, onSelect: () => props.review(true, s.id) },
+					{ label: 'Reject', icon: 'i-lucide-x', color: 'error' as const, onSelect: () => props.review(false, s.id) },
+				]
+			: s.by === props.me.id ? [{ label: 'Withdraw', icon: 'i-lucide-undo-2', onSelect: () => props.review(false, s.id) }] : [],
+	]
+}
+function onComment(event: Event, thread: ThreadView, comment: ThreadView['comments'][number]) {
+	handled.add(event)
+	menu.value = [...commentItems(comment), ...threadItems(thread)]
+}
+function onCard(event: Event, items: ContextMenuItem[][]) {
+	if (!handled.has(event)) menu.value = items
+}
 </script>
 
 <template>
-	<div class="flex flex-col gap-3">
+	<!-- On closing, the menu would put focus back where it was opened, taking it from the reply box "Reply" focuses. -->
+	<UContextMenu :items="menu" :content="{ onCloseAutoFocus: (e: Event) => e.preventDefault() }" @update:open="onMenuOpen">
+	<div class="flex flex-col gap-3" @contextmenu.capture="menu = panelItems()">
 		<div class="flex items-center gap-2">
 			<h2 class="flex-1 text-sm font-semibold">
 				Comments
@@ -117,6 +193,7 @@ const isMine = (comment: ThreadView['comments'][number]) => comment.author.id ==
 				class="flex flex-col gap-2 rounded-md border border-l-4 border-default p-3 text-sm"
 				:style="{ borderLeftColor: colorOf(s.by) }"
 				@click="focusSuggestion(s.id)"
+				@contextmenu="onCard($event, suggestionItems(s))"
 			>
 				<div class="flex items-baseline gap-2">
 					<span class="font-medium">{{ s.name }}</span>
@@ -177,6 +254,7 @@ const isMine = (comment: ThreadView['comments'][number]) => comment.author.id ==
 			class="flex flex-col gap-2 rounded-md border p-3 text-sm"
 			:class="thread.id === activeThread ? 'border-warning bg-elevated' : 'border-default'"
 			@click="activeThread = thread.id"
+			@contextmenu="onCard($event, threadItems(thread))"
 		>
 			<p v-if="thread.at === null" class="text-xs text-muted">
 				Original text removed: <span class="italic">“{{ thread.quote }}”</span>
@@ -188,7 +266,7 @@ const isMine = (comment: ThreadView['comments'][number]) => comment.author.id ==
 				Resolved by {{ thread.resolvedBy }}
 			</p>
 
-			<div v-for="c in thread.comments" :key="c.id" class="flex flex-col gap-1">
+			<div v-for="c in thread.comments" :key="c.id" class="flex flex-col gap-1" @contextmenu="onComment($event, thread, c)">
 				<div class="flex items-baseline gap-2">
 					<span class="font-medium">{{ c.author.name }}</span>
 					<span v-if="c.author.kind === 'guest'" class="text-xs text-muted">guest</span>
@@ -244,4 +322,5 @@ const isMine = (comment: ThreadView['comments'][number]) => comment.author.id ==
 			</template>
 		</div>
 	</div>
+	</UContextMenu>
 </template>
