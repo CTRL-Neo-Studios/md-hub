@@ -3,7 +3,7 @@ import type { CommandPaletteGroup, CommandPaletteItem, DropdownMenuItem, Navigat
 import { DriveNameModal } from '#components'
 import { useAuthSession } from '~/composables/core/useAuthSession'
 
-const { slug, base, workspace, openPath } = useDrive()
+const { slug, base, workspace, openPath, settingsLinks } = useDrive()
 await workspace
 // A workspace the user is not in answers 404, like one that does not exist.
 watch(workspace.error, (error) => {
@@ -39,7 +39,10 @@ const nav = computed<NavigationMenuItem[]>(() => [
 	{ label: 'Files', icon: 'i-lucide-folder', to: `/w/${slug.value}`, exact: false, onSelect: close },
 	{ label: 'Shared with me', icon: 'i-lucide-users', to: `/w/${slug.value}/shared`, onSelect: close },
 	{ label: 'Trash', icon: 'i-lucide-trash', to: `/w/${slug.value}/trash`, onSelect: close },
-	{ label: 'Settings', icon: 'i-lucide-settings', to: `/w/${slug.value}/settings`, onSelect: close },
+	{
+		label: 'Settings', icon: 'i-lucide-settings', to: `/w/${slug.value}/settings`, type: 'trigger', defaultOpen: true,
+		children: settingsLinks.value.map(({ icon: _icon, ...link }) => ({ ...link, onSelect: close })),
+	},
 ])
 
 const appearance = (value: 'system' | 'light' | 'dark', label: string, icon: string): DropdownMenuItem => ({
@@ -69,7 +72,10 @@ const { data: notes, execute: loadNotes } = useFetch<NoteRef[]>(() => `${base.va
 watch(searchOpen, value => value && loadNotes())
 watch(slug, () => (notes.value = []))
 const searchGroups = computed<CommandPaletteGroup<CommandPaletteItem>[]>(() => [
-	{ id: 'pages', label: 'Go to', items: nav.value.map(n => ({ label: n.label, icon: n.icon, to: n.to as string })) },
+	{ id: 'pages', label: 'Go to', items: [
+		...nav.value.filter(n => !n.children).map(n => ({ label: n.label, icon: n.icon, to: n.to as string })),
+		...settingsLinks.value.map(n => ({ label: `Settings: ${n.label}`, icon: n.icon, to: n.to as string })),
+	] },
 	{ id: 'notes', label: 'Notes', items: notes.value.map(n => ({ label: n.name.replace(/\.md$/i, ''), icon: 'i-lucide-file-text', to: openPath({ ...n, kind: 'file' }) })) },
 	{ id: 'workspaces', label: 'Workspaces', items: (workspaces.value ?? []).filter(w => w.slug !== slug.value).map(w => ({ label: w.name, icon: workspaceIcon(w.personal), to: `/w/${w.slug}` })) },
 ])
@@ -107,7 +113,7 @@ const searchGroups = computed<CommandPaletteGroup<CommandPaletteItem>[]>(() => [
 			</template>
 			<template #default="{ collapsed }">
 				<UDashboardSearchButton :collapsed="collapsed" class="bg-transparent ring-default" />
-				<UNavigationMenu :collapsed="collapsed" :items="nav" orientation="vertical" tooltip />
+				<UNavigationMenu :collapsed="collapsed" :items="nav" orientation="vertical" tooltip popover />
 			</template>
 			<template #footer="{ collapsed }">
 				<UDropdownMenu

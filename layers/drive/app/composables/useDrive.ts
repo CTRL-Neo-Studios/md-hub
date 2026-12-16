@@ -1,3 +1,4 @@
+import type { NavigationMenuItem } from '@nuxt/ui'
 import type { WorkspaceView } from '#layers/drive/shared/utils/drive'
 
 type CallOptions = { method?: 'POST' | 'PATCH' | 'DELETE', body?: FormData | Record<string, unknown>, query?: Record<string, string> }
@@ -27,5 +28,16 @@ export function useDrive() {
 		const page = node.kind === 'file' && node.mimeType ? open[node.mimeType] : undefined
 		return page?.replace('{workspace}', slug.value).replace('{node}', node.id)
 	}
-	return { slug, base, workspace, myRole, call, openPath }
+	const isAdmin = computed(() => myRole.value === 'owner' || myRole.value === 'admin')
+	/** The settings pages the caller may use: the page's toolbar and the sidebar show these. */
+	const settingsLinks = computed<NavigationMenuItem[]>(() => {
+		const at = `/w/${slug.value}/settings`
+		return [
+			{ label: 'General', icon: 'i-lucide-settings', to: at, exact: true },
+			...(myRole.value !== 'guest' ? [{ label: 'Members', icon: 'i-lucide-users', to: `${at}/members` }] : []),
+			...(isAdmin.value ? [{ label: 'Sharing', icon: 'i-lucide-share-2', to: `${at}/sharing` }] : []),
+			{ label: 'API tokens', icon: 'i-lucide-key-round', to: `${at}/tokens` },
+		]
+	})
+	return { slug, base, workspace, myRole, isAdmin, call, openPath, settingsLinks }
 }
